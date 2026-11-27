@@ -19,6 +19,7 @@
 - 架构：`docs/reference/architecture.md`
 - 设计索引：`docs/reference/overview.md`
 - V1 设计事实源：`docs/reference/v1-deepseek-spec.md`
+- V2 设计事实源（多站点，施工中）：`docs/reference/v2-multi-site.md`
 - 编码规范：`docs/CODING.md`
 - 功能计划：`docs/plans/`
 - 项目记忆：`docs/memory/process.md`（存档 `docs/memory/process-archive.md`）
