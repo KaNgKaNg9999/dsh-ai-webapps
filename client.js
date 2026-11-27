@@ -13,6 +13,12 @@ window.__ModuleLoader__.load({
 
     const NS = 'ai-webapps';
     const PANEL_ID = 'ai-webapps:deepseek';
+    const MANAGE_PANEL_ID = 'ai-webapps:manage';
+
+    /** 站点面板 id：`ai-webapps:<siteId>`，与左栏行 id 一致，宿主据此配对。 */
+    function panelIdOf(siteId) {
+      return 'ai-webapps:' + String(siteId);
+    }
     const SITE_URL = 'https://chat.deepseek.com/';
     const WORKSPACE_KEY = 'ai-webapps:shared';
     const SNAPSHOT_KEY = 'dsh-ai-webapps.snapshot.v1';
@@ -566,6 +572,13 @@ window.__ModuleLoader__.load({
       diagClear: '清空日志',
       diagCleared: '日志已清空',
       diagEmpty: '还没有日志；打开 DeepSeek 面板后会记录加载、回填与崩溃事件。',
+      emptyTitle: '站点未配置',
+      emptyHint: '还没有启用任何站点。到 设置 → AI Site Router → 站点 打开一个。',
+      manageTitle: '站点管理',
+      menuManage: 'AI Site Router · 站点管理…',
+      siteOn: '已启用',
+      siteOff: '已停用',
+      close: '完成',
       yes: '是',
       no: '否',
     };
@@ -641,6 +654,13 @@ window.__ModuleLoader__.load({
       diagClear: 'Clear logs',
       diagCleared: 'Logs cleared',
       diagEmpty: 'No logs yet. Opening the DeepSeek panel records load, backfill, and crash events.',
+      emptyTitle: 'No sites configured',
+      emptyHint: 'No site is enabled. Open one in Settings → AI Site Router → Sites.',
+      manageTitle: 'Site manager',
+      menuManage: 'AI Site Router · Site manager…',
+      siteOn: 'Enabled',
+      siteOff: 'Disabled',
+      close: 'Done',
       yes: 'yes',
       no: 'no',
     };
@@ -726,6 +746,25 @@ window.__ModuleLoader__.load({
       '.aiwa-diag-line[data-level="error"]{color:var(--dsw-alias-state-error-primary)}',
       '.aiwa-diag-time{flex:none;color:var(--dsw-alias-label-tertiary)}',
       '.aiwa-diag-text{min-width:0}',
+      // 左栏站点图标与状态点（P3）。
+      '.aiwa-site-icon{position:relative;display:inline-flex;align-items:center;justify-content:center;line-height:0}',
+      '.aiwa-site-dot{position:absolute;right:-2px;bottom:-2px;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary);box-shadow:0 0 0 1.5px var(--dsw-alias-bg-base)}',
+      '.aiwa-site-dot[data-state="ready"]{background:var(--dsw-alias-state-success-primary)}',
+      '.aiwa-site-dot[data-state="busy"]{background:var(--dsw-alias-state-warn-primary);animation:aiwa-pulse 1.5s ease-in-out infinite}',
+      '.aiwa-site-dot[data-state="error"]{background:var(--dsw-alias-state-error-primary)}',
+      '.aiwa-site-letter{display:inline-flex;align-items:center;justify-content:center;border-radius:5px;color:#fff;font-weight:600;line-height:1;box-sizing:border-box;overflow:hidden}',
+      '.aiwa-site-img{display:block;border-radius:4px;object-fit:contain}',
+      // 「更多」菜单里的入口行（P3）。
+      '.aiwa-menu-row{display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}',
+      '.aiwa-menu-row:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}',
+      '.aiwa-menu-icon{display:inline-flex;flex:none}',
+      // 站点管理面板（P3 只读列表，P4 接编辑）。
+      '.aiwa-manage{flex:1;min-height:0;overflow:auto;padding:16px 20px;box-sizing:border-box}',
+      '.aiwa-manage-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-width:720px}',
+      '.aiwa-manage-row{display:flex;align-items:center;gap:10px;padding:10px 12px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}',
+      '.aiwa-manage-row[data-enabled="false"]{opacity:.55}',
+      '.aiwa-manage-name{font-size:13px;font-weight:500;flex:none}',
+      '.aiwa-manage-host{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     ].join('');
 
     /**
@@ -1993,7 +2032,11 @@ window.__ModuleLoader__.load({
       function getState() {
         const session = sessions.get(activeSiteId);
         if (session) return session.getState();
-        const snapshot = readSnapshotOf(activeSiteId);
+        return fallbackState(activeSiteId);
+      }
+
+      function fallbackState(siteId) {
+        const snapshot = readSnapshotOf(siteId);
         return {
           phase: bridgeInfo.ready ? 'idle' : 'unavailable',
           error: null,
@@ -2003,6 +2046,24 @@ window.__ModuleLoader__.load({
           hasSnapshot: !!snapshot,
           stopped: false,
         };
+      }
+
+      /** 任一站点会话的状态（左栏图标与每站面板都按 siteId 取，不依赖"当前激活站"）。 */
+      function stateOf(siteId) {
+        const session = sessions.get(siteId);
+        return session ? session.getState() : fallbackState(siteId);
+      }
+
+      /** 左栏状态点的四态：idle（灰）/ busy（黄）/ ready（绿）/ error（红）。 */
+      function statusOf(siteId) {
+        const session = sessions.get(siteId);
+        const snapshot = readSnapshotOf(siteId);
+        if (!session) return snapshot && snapshot.stale === true ? 'error' : 'idle';
+        const state = session.getState();
+        if (state.notice === 'loginStale' || state.phase === 'failed' || state.stopped) return 'error';
+        if (state.phase === 'ready') return 'ready';
+        if (state.phase === 'starting' || state.phase === 'loading' || state.phase === 'crashed') return 'busy';
+        return 'idle';
       }
 
       /** 多站诊断：当前站摘要 + 每个已创建会话一行。 */
@@ -2095,6 +2156,8 @@ window.__ModuleLoader__.load({
         observePlaceholder,
         subscribe,
         getState,
+        stateOf,
+        statusOf,
         diagnostics,
         logEntries,
         clearLogs,
@@ -2191,119 +2254,291 @@ window.__ModuleLoader__.load({
       return h('div', { ref, className: 'aiwa-host' });
     }
 
-    function MainPanel({ t, controller }) {
-      const host = controller.host;
-      const [snapshot, setSnapshot] = useState(host.getState());
-      const [note, setNote] = useState(null);
-      const stageRef = useRef(null);
-      const bridge = useMemo(readBridge, []);
+    // ── 站点图标 / 面板 / 空态 / 管理面板 / 「更多」菜单行（P3）────────────
 
-      useEffect(() => host.subscribe(() => setSnapshot(host.getState())), [host]);
+    function siteInitial(name) {
+      const text = String(name || '').trim();
+      return text ? text.slice(0, 1) : '?';
+    }
 
-      useEffect(() => {
-        const element = stageRef.current;
-        if (!element) return undefined;
-        return host.observePlaceholder(element);
-      }, [host]);
-
-      useEffect(() => {
-        if (!note) return undefined;
-        const timer = setTimeout(() => setNote(null), note.tone === 'error' ? 3500 : 2200);
-        return () => clearTimeout(timer);
-      }, [note]);
-
-      const showNote = (text, tone) => setNote({ text, tone });
-
-      const onCopy = () => {
-        copyText(SITE_URL).then((ok) => showNote(ok ? t('copied') : t('copiedFailed'), ok ? 'ok' : 'error'));
-      };
-      const onClear = () => {
-        controller.clearLogin();
-        showNote(t('cleared'), 'ok');
-      };
-
-      const failed = snapshot.phase === 'failed';
-      const manualRetry = failed || (snapshot.phase === 'crashed' && !!snapshot.stopped);
-      const busy = snapshot.phase === 'starting' || snapshot.phase === 'loading';
-      const protocol = bridge.protocol === null ? '' : ' · ' + t('protocol') + ' ' + String(bridge.protocol);
-      const bridgeHint = bridge.status === 'ready' ? null
-        : (bridge.status === 'mismatch' ? t('bridgeMismatch') : t('bridgeMissing')) + protocol;
-
-      const phaseLine = snapshot.phase === 'starting'
-        ? t('starting')
-        : snapshot.phase === 'loading'
-          ? (snapshot.restoring ? t('restoring') : t('loading'))
-          : snapshot.phase === 'crashed'
-            ? (snapshot.stopped ? t('crashedStopped') : t('crashed'))
-            : failed
-              ? t('failed')
-              : t('placeholderHint');
-      const showCard = snapshot.phase !== 'ready';
-      const dotState = snapshot.phase === 'ready' ? 'ok' : 'warn';
-
-      const steps = [];
-      if (snapshot.phase === 'idle' || snapshot.phase === 'starting') {
-        steps.push({ key: 'connect', state: 'current', label: t('stepConnect') });
-        if (snapshot.hasSnapshot) steps.push({ key: 'restore', state: 'pending', label: t('stepRestore') });
-        steps.push({ key: 'load', state: 'pending', label: t('stepLoad') });
-      } else if (snapshot.phase === 'loading') {
-        steps.push({ key: 'connect', state: 'done', label: t('stepConnect') });
-        if (snapshot.hasSnapshot || snapshot.restoring) {
-          steps.push({ key: 'restore', state: snapshot.restoring ? 'current' : 'done', label: t('stepRestore') });
-        }
-        steps.push({ key: 'load', state: snapshot.restoring ? 'pending' : 'current', label: t('stepLoad') });
+    /** 域名哈希出稳定色相，保证自建站图标彼此有区分度。 */
+    function siteHue(id) {
+      const text = String(id || '');
+      let hash = 0;
+      for (let index = 0; index < text.length; index += 1) {
+        hash = (hash * 31 + text.charCodeAt(index)) % 360;
       }
+      return hash;
+    }
+
+    /** 站点图标：内置站用自带标记；其余优先 favicon，缺失或加载失败时退回首字方块。 */
+    function SiteMark({ site, size }) {
+      const edge = typeof size === 'number' && size > 0 ? size : 16;
+      const icon = site && site.icon && typeof site.icon === 'object' ? site.icon : { kind: 'favicon' };
+      const [broken, setBroken] = useState(false);
+      if (site && site.builtin) return h(DeepSeekGlyph, { size: edge });
+      if (icon.kind === 'favicon' && icon.value && !broken) {
+        return h('img', {
+          className: 'aiwa-site-img',
+          src: icon.value,
+          width: edge,
+          height: edge,
+          alt: '',
+          onError: () => setBroken(true),
+        });
+      }
+      const color = icon.color || ('hsl(' + String(siteHue(site && site.id)) + ', 62%, 46%)');
+      return h('span', {
+        className: 'aiwa-site-letter',
+        style: {
+          width: edge + 'px',
+          height: edge + 'px',
+          background: color,
+          fontSize: Math.max(9, Math.round(edge * 0.52)) + 'px',
+        },
+        'aria-hidden': 'true',
+      }, siteInitial(site && site.name));
+    }
+
+    /** 左栏图标：站点标记 + 右下角状态点（灰=未加载 / 黄=进行中 / 绿=就绪 / 红=异常）。 */
+    function makeSiteIcon(controller, site) {
+      return function SiteIcon(owner) {
+        const [status, setStatus] = useState(() => controller.host.statusOf(site.id));
+        useEffect(
+          () => controller.host.subscribe(() => setStatus(controller.host.statusOf(site.id))),
+          [controller, site.id],
+        );
+        const edge = owner && typeof owner.size === 'number' && owner.size > 0 ? owner.size : 16;
+        return h('span', { className: 'aiwa-site-icon' },
+          h(SiteMark, { site, size: edge }),
+          h('span', { className: 'aiwa-site-dot', 'data-state': status, 'aria-hidden': 'true' }),
+        );
+      };
+    }
+
+    function SetupGlyph({ size }) {
+      const edge = typeof size === 'number' && size > 0 ? size : 16;
+      return h('span', {
+        className: 'aiwa-site-letter',
+        style: {
+          width: edge + 'px',
+          height: edge + 'px',
+          background: 'transparent',
+          border: '1px dashed var(--dsw-alias-border-l2)',
+          color: 'var(--dsw-alias-label-tertiary)',
+          fontSize: Math.max(10, Math.round(edge * 0.6)) + 'px',
+        },
+        'aria-hidden': 'true',
+      }, '+');
+    }
+
+    /** 站点面板：每站一个 key/组件；挂载时激活本站会话并开始几何同步。 */
+    function makeSitePanel(controller, site) {
+      return function SitePanel({ t }) {
+        const host = controller.host;
+        const [snapshot, setSnapshot] = useState(() => host.stateOf(site.id));
+        const [note, setNote] = useState(null);
+        const stageRef = useRef(null);
+        const bridge = useMemo(readBridge, []);
+
+        useEffect(() => host.subscribe(() => setSnapshot(host.stateOf(site.id))), [host, site.id]);
+
+        useEffect(() => {
+          host.activate(site.id);
+          const element = stageRef.current;
+          if (!element) return undefined;
+          return host.observePlaceholder(element);
+        }, [host, site.id]);
+
+        useEffect(() => {
+          if (!note) return undefined;
+          const timer = setTimeout(() => setNote(null), note.tone === 'error' ? 3500 : 2200);
+          return () => clearTimeout(timer);
+        }, [note]);
+
+        const showNote = (text, tone) => setNote({ text, tone });
+
+        const onCopy = () => {
+          copyText(site.url).then((ok) => showNote(ok ? t('copied') : t('copiedFailed'), ok ? 'ok' : 'error'));
+        };
+        const onClear = () => {
+          controller.clearLogin();
+          showNote(t('cleared'), 'ok');
+        };
+
+        const failed = snapshot.phase === 'failed';
+        const manualRetry = failed || (snapshot.phase === 'crashed' && !!snapshot.stopped);
+        const busy = snapshot.phase === 'starting' || snapshot.phase === 'loading';
+        const protocol = bridge.protocol === null ? '' : ' · ' + t('protocol') + ' ' + String(bridge.protocol);
+        const bridgeHint = bridge.status === 'ready' ? null
+          : (bridge.status === 'mismatch' ? t('bridgeMismatch') : t('bridgeMissing')) + protocol;
+
+        const phaseLine = snapshot.phase === 'starting'
+          ? t('starting')
+          : snapshot.phase === 'loading'
+            ? (snapshot.restoring ? t('restoring') : t('loading'))
+            : snapshot.phase === 'crashed'
+              ? (snapshot.stopped ? t('crashedStopped') : t('crashed'))
+              : failed
+                ? t('failed')
+                : t('placeholderHint');
+        const showCard = snapshot.phase !== 'ready';
+        const dotState = snapshot.phase === 'ready' ? 'ok' : 'warn';
+
+        const steps = [];
+        if (snapshot.phase === 'idle' || snapshot.phase === 'starting') {
+          steps.push({ key: 'connect', state: 'current', label: t('stepConnect') });
+          if (snapshot.hasSnapshot) steps.push({ key: 'restore', state: 'pending', label: t('stepRestore') });
+          steps.push({ key: 'load', state: 'pending', label: t('stepLoad') });
+        } else if (snapshot.phase === 'loading') {
+          steps.push({ key: 'connect', state: 'done', label: t('stepConnect') });
+          if (snapshot.hasSnapshot || snapshot.restoring) {
+            steps.push({ key: 'restore', state: snapshot.restoring ? 'current' : 'done', label: t('stepRestore') });
+          }
+          steps.push({ key: 'load', state: snapshot.restoring ? 'pending' : 'current', label: t('stepLoad') });
+        }
+
+        return h('div', { className: 'aiwa-root' },
+          h('style', null, CSS),
+          h('div', { className: 'aiwa-toolbar' },
+            h('span', { className: 'aiwa-brand' },
+              h('span', { className: 'aiwa-dot', 'data-state': dotState }),
+              h('span', { className: 'aiwa-title' }, site.builtin ? t('title') : site.name),
+            ),
+            snapshot.notice ? h('span', { className: 'aiwa-notice' }, t(snapshot.notice)) : null,
+            h('span', { className: 'aiwa-toast', 'data-tone': note ? note.tone : 'ok', role: 'status', 'aria-live': 'polite' },
+              note ? note.text : ''),
+            h('span', { className: 'aiwa-spacer' }),
+            h('button', { className: 'aiwa-btn', type: 'button', onClick: () => controller.refresh() }, t('refresh')),
+            h('button', { className: 'aiwa-btn', type: 'button', onClick: () => controller.openExternal() }, t('openExternal')),
+            h('button', { className: 'aiwa-btn', type: 'button', onClick: onCopy }, t('copyLink')),
+            h('button', { className: 'aiwa-btn aiwa-btn-danger', type: 'button', onClick: onClear }, t('clearLogin')),
+          ),
+          h('div', { className: 'aiwa-viewport' },
+            h('div', { className: 'aiwa-stage', ref: stageRef, 'aria-hidden': 'true' }),
+            showCard
+              ? h('div', { className: 'aiwa-card' },
+                h('div', {
+                  className: 'aiwa-placeholder',
+                  'data-state': failed ? 'failed' : 'loading',
+                  role: 'status',
+                  'aria-live': 'polite',
+                },
+                  h('div', { className: 'aiwa-mark' }, h(SiteMark, { site, size: 34 })),
+                  h('div', { className: 'aiwa-placeholder-title' }, site.builtin ? t('placeholderTitle') : site.name),
+                  h('div', { className: 'aiwa-phase', 'data-tone': failed ? 'error' : 'busy' }, phaseLine),
+                  steps.length
+                    ? h('ol', { className: 'aiwa-steps' },
+                      steps.map((step) => h('li', { key: step.key, className: 'aiwa-step', 'data-state': step.state },
+                        h('span', { className: 'aiwa-step-dot', 'aria-hidden': 'true' }),
+                        h('span', null, step.label),
+                      )),
+                    )
+                    : null,
+                  failed && snapshot.error
+                    ? h('div', { className: 'aiwa-hint aiwa-error' }, snapshot.error)
+                    : null,
+                  bridgeHint ? h('div', { className: 'aiwa-hint aiwa-hint-dim' }, bridgeHint) : null,
+                  manualRetry
+                    ? h('button', { className: 'aiwa-btn aiwa-btn-primary', type: 'button', onClick: () => controller.refresh() }, t('retry'))
+                    : null,
+                  busy ? h('div', { className: 'aiwa-progress', 'aria-hidden': 'true' }) : null,
+                ),
+              )
+              : null,
+          ),
+        );
+      };
+    }
+
+    /** 零启用时的空态面板。 */
+    function SetupPanel({ t }) {
+      return h('div', { className: 'aiwa-root' },
+        h('style', null, CSS),
+        h('div', { className: 'aiwa-toolbar' },
+          h('span', { className: 'aiwa-brand' },
+            h('span', { className: 'aiwa-dot', 'data-state': 'warn' }),
+            h('span', { className: 'aiwa-title' }, t('emptyTitle')),
+          ),
+        ),
+        h('div', { className: 'aiwa-viewport' },
+          h('div', { className: 'aiwa-card' },
+            h('div', { className: 'aiwa-placeholder', 'data-state': 'loading', role: 'status', 'aria-live': 'polite' },
+              h('div', { className: 'aiwa-mark' }, h(SetupGlyph, { size: 34 })),
+              h('div', { className: 'aiwa-placeholder-title' }, t('emptyTitle')),
+              h('div', { className: 'aiwa-hint' }, t('emptyHint')),
+            ),
+          ),
+        ),
+      );
+    }
+
+    /** 站点管理面板：P3 先做只读列表，编辑/排序/图标在 P4 接入。 */
+    function ManagePanel({ t, controller }) {
+      const [sites, setSites] = useState(() => controller.listSites());
+      useEffect(() => {
+        const refresh = () => setSites(controller.listSites());
+        const unsubscribe = controller.host.subscribe(refresh);
+        const timer = setInterval(refresh, 1500);
+        refresh();
+        return () => {
+          unsubscribe();
+          clearInterval(timer);
+        };
+      }, [controller]);
 
       return h('div', { className: 'aiwa-root' },
         h('style', null, CSS),
         h('div', { className: 'aiwa-toolbar' },
           h('span', { className: 'aiwa-brand' },
-            h('span', { className: 'aiwa-dot', 'data-state': dotState }),
-            h('span', { className: 'aiwa-title' }, t('title')),
+            h('span', { className: 'aiwa-dot', 'data-state': 'ok' }),
+            h('span', { className: 'aiwa-title' }, t('manageTitle')),
           ),
-          snapshot.notice ? h('span', { className: 'aiwa-notice' }, t(snapshot.notice)) : null,
-          h('span', { className: 'aiwa-toast', 'data-tone': note ? note.tone : 'ok', role: 'status', 'aria-live': 'polite' },
-            note ? note.text : ''),
           h('span', { className: 'aiwa-spacer' }),
-          h('button', { className: 'aiwa-btn', type: 'button', onClick: () => controller.refresh() }, t('refresh')),
-          h('button', { className: 'aiwa-btn', type: 'button', onClick: () => controller.openExternal() }, t('openExternal')),
-          h('button', { className: 'aiwa-btn', type: 'button', onClick: onCopy }, t('copyLink')),
-          h('button', { className: 'aiwa-btn aiwa-btn-danger', type: 'button', onClick: onClear }, t('clearLogin')),
+          h('button', {
+            className: 'aiwa-btn',
+            type: 'button',
+            onClick: () => controller.selectConversation(),
+          }, t('close')),
         ),
-        h('div', { className: 'aiwa-viewport' },
-          h('div', { className: 'aiwa-stage', ref: stageRef, 'aria-hidden': 'true' }),
-          showCard
-            ? h('div', { className: 'aiwa-card' },
-              h('div', {
-                className: 'aiwa-placeholder',
-                'data-state': failed ? 'failed' : 'loading',
-                role: 'status',
-                'aria-live': 'polite',
-              },
-                h('div', { className: 'aiwa-mark' }, h(DeepSeekGlyph, { size: 34 })),
-                h('div', { className: 'aiwa-placeholder-title' }, t('placeholderTitle')),
-                h('div', { className: 'aiwa-phase', 'data-tone': failed ? 'error' : 'busy' }, phaseLine),
-                steps.length
-                  ? h('ol', { className: 'aiwa-steps' },
-                    steps.map((step) => h('li', { key: step.key, className: 'aiwa-step', 'data-state': step.state },
-                      h('span', { className: 'aiwa-step-dot', 'aria-hidden': 'true' }),
-                      h('span', null, step.label),
-                    )),
-                  )
-                  : null,
-                failed && snapshot.error
-                  ? h('div', { className: 'aiwa-hint aiwa-error' }, snapshot.error)
-                  : null,
-                bridgeHint ? h('div', { className: 'aiwa-hint aiwa-hint-dim' }, bridgeHint) : null,
-                manualRetry
-                  ? h('button', { className: 'aiwa-btn aiwa-btn-primary', type: 'button', onClick: () => controller.refresh() }, t('retry'))
-                  : null,
-                busy ? h('div', { className: 'aiwa-progress', 'aria-hidden': 'true' }) : null,
-              ),
-            )
-            : null,
+        h('div', { className: 'aiwa-manage' },
+          h('ul', { className: 'aiwa-manage-list' },
+            sites.map((site) => h('li', {
+              key: site.id,
+              className: 'aiwa-manage-row',
+              'data-enabled': site.enabled === false ? 'false' : 'true',
+            },
+              h(SiteMark, { site, size: 20 }),
+              h('span', { className: 'aiwa-manage-name' }, site.name),
+              h('span', { className: 'aiwa-manage-host' }, normalizeSiteUrl(site.url).host || site.url),
+              h('span', { className: 'aiwa-pill', 'data-tone': site.enabled === false ? 'warn' : 'ok' },
+                t(site.enabled === false ? 'siteOff' : 'siteOn')),
+            )),
+          ),
         ),
       );
+    }
+
+    /**
+     * 面板列表「更多」菜单里的入口行：打开站点管理面板。
+     * 宿主给的 `onOpen(id)` 只对"可定制面板条目"生效（站点管理不在条目里），
+     * 所以这里用 apply 提供的 openManage 直接走 layout.selectPanel。
+     */
+    function makeMoreMenuRow(t, openManage) {
+      return function MoreMenuRow(props) {
+        const onDismiss = props && typeof props.onDismiss === 'function' ? props.onDismiss : null;
+        return h('button', {
+          className: 'aiwa-menu-row',
+          type: 'button',
+          onClick: () => {
+            if (openManage) openManage();
+            if (onDismiss) onDismiss();
+          },
+        },
+          h('span', { className: 'aiwa-menu-icon' }, h(SetupGlyph, { size: 16 })),
+          h('span', null, t('menuManage')),
+        );
+      };
     }
 
     /**
@@ -2519,6 +2754,54 @@ window.__ModuleLoader__.load({
         activeSite() {
           return host.activeSite();
         },
+        /** 站点表（设置页与管理面板共用）。 */
+        listSites() {
+          return readSites().sites;
+        },
+        /** 增站：写表并同步左栏/面板注册。 */
+        createSite(input) {
+          const result = addSite(readSites(), input);
+          if (result.ok) {
+            writeSites(result.table);
+            this.syncSites();
+          }
+          return result;
+        },
+        /** 改站：写表并同步；改了地址就清该站快照；停用则顺手释放页面。 */
+        patchSite(siteId, patch) {
+          const result = updateSite(readSites(), siteId, patch);
+          if (result.ok) {
+            writeSites(result.table);
+            if (result.snapshotCleared) clearSnapshotOf(siteId);
+            if (result.site && result.site.enabled === false) host.release(siteId);
+            this.syncSites();
+          }
+          return result;
+        },
+        /** 删站：写表、释放页面、清快照并同步（顺序保证面板卸载时不会再把快照写回来）。 */
+        dropSite(siteId) {
+          const result = removeSite(readSites(), siteId);
+          if (result.ok) {
+            writeSites(result.table);
+            host.release(siteId);
+            clearSnapshotOf(siteId);
+            this.syncSites();
+          }
+          return result;
+        },
+        /** 排序：改 order 后同步左栏。 */
+        shiftSite(siteId, delta) {
+          const result = moveSite(readSites(), siteId, delta);
+          if (result.ok) {
+            writeSites(result.table);
+            this.syncSites();
+          }
+          return result;
+        },
+        /** 由 apply 注入：重建左栏行与每站面板注册。 */
+        syncSites() {},
+        /** 由 apply 注入：切回会话面板。 */
+        selectConversation() {},
         /** 设置页只读的快照摘要；不返回任何值，只有键数/条数/时间/标记。 */
         snapshotInfo() {
           const site = readSnapshotOf(host.activeSite());
@@ -2630,21 +2913,157 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(NS);
         const controller = createController();
         const bridgeInfo = readBridge();
+        const registered = new Map();
+        let setupEntry = null;
 
-        ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-          name: 'sidebar.panellist',
-          id: PANEL_ID,
-          order: 50,
-          label: () => t('panel'),
-          locale: NS,
-        }, DeepSeekGlyph)), 'aiwa: sidebar entry');
+        controller.selectConversation = () => {
+          try {
+            ctx.layout.selectPanel(null);
+          } catch (error) {
+            log('warn', '[aiwa] select conversation failed', error && error.message);
+          }
+        };
 
+        /** 直接选中某个主面板（宿主 `onOpen` 只认左栏条目，管理面板要用这条路径）。 */
+        const openPanelById = (panelId) => {
+          try {
+            ctx.layout.selectPanel(panelId);
+            return true;
+          } catch (error) {
+            log('warn', '[aiwa] select panel failed: %s', error && error.message);
+            return false;
+          }
+        };
+
+        // TEMP(dev) 调试出口已在 P3 验证后移除：宿主 onOpen 只认左栏条目，
+        // 管理面板改由 openPanelById 直接 selectPanel（见上方 More 菜单注册）。
+
+        const currentPanelId = () => {
+          try {
+            const info = ctx.layout.panelInfo;
+            if (info && typeof info.getSnapshot === 'function') return info.getSnapshot().activePanelId;
+          } catch (error) {
+            return null;
+          }
+          return null;
+        };
+
+        /** 每站一份注册：左栏行 + 主面板；disposer 存起来供停用/删除时注销。 */
+        function registerSite(site) {
+          const panelId = panelIdOf(site.id);
+          const entry = { panelId, name: site.name, order: site.order };
+          entry.sidebar = ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist',
+            id: panelId,
+            order: 50 + site.order,
+            label: () => site.name,
+            locale: NS,
+          }, makeSiteIcon(controller, site))), 'aiwa: sidebar ' + site.id);
+          entry.main = ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+            name: 'main',
+            key: panelId,
+            locale: NS,
+            inject: () => ({ controller, site }),
+          }, makeSitePanel(controller, site))), 'aiwa: panel ' + site.id);
+          return entry;
+        }
+
+        function unregisterSite(siteId, switchAway) {
+          const entry = registered.get(siteId);
+          if (!entry) return;
+          registered.delete(siteId);
+          // 选中态指向即将消失的面板时先切回会话，避免宿主选中不存在的 key。
+          if (switchAway && currentPanelId() === entry.panelId) controller.selectConversation();
+          try {
+            entry.sidebar();
+          } catch (error) {
+            // 已由 ctx 注销。
+          }
+          try {
+            entry.main();
+          } catch (error) {
+            // 已由 ctx 注销。
+          }
+        }
+
+        /** 零启用时的一行空态入口 + 空态面板。 */
+        function registerSetup() {
+          if (setupEntry) return;
+          const panelId = panelIdOf('setup');
+          const entry = { panelId };
+          entry.sidebar = ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist',
+            id: panelId,
+            order: 50,
+            label: () => t('emptyTitle'),
+            locale: NS,
+          }, SetupGlyph)), 'aiwa: setup row');
+          entry.main = ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
+            name: 'main',
+            key: panelId,
+            locale: NS,
+          }, SetupPanel)), 'aiwa: setup panel');
+          setupEntry = entry;
+        }
+
+        function unregisterSetup() {
+          if (!setupEntry) return;
+          const entry = setupEntry;
+          setupEntry = null;
+          if (currentPanelId() === entry.panelId) controller.selectConversation();
+          try {
+            entry.sidebar();
+          } catch (error) {
+            // 已由 ctx 注销。
+          }
+          try {
+            entry.main();
+          } catch (error) {
+            // 已由 ctx 注销。
+          }
+        }
+
+        /** 站点表变更后重建注册：新增、移除、改名、改顺序都由它收敛。 */
+        function syncSites() {
+          let sites = [];
+          try {
+            sites = sitesForSidebar(readSites());
+          } catch (error) {
+            log('warn', '[aiwa] read sites failed', error && error.message);
+            return;
+          }
+          const wanted = new Set(sites.map((site) => site.id));
+          for (const id of [...registered.keys()]) {
+            if (!wanted.has(id)) unregisterSite(id, true);
+          }
+          for (const site of sites) {
+            const entry = registered.get(site.id);
+            if (entry && (entry.name !== site.name || entry.order !== site.order)) {
+              // 改名/换序只需重注册，不动选中态。
+              unregisterSite(site.id, false);
+            }
+            if (!registered.has(site.id)) registered.set(site.id, registerSite(site));
+          }
+          if (sites.length === 0) registerSetup();
+          else unregisterSetup();
+        }
+        controller.syncSites = syncSites;
+
+        // 站点管理面板：P3 只读列表，P4 接编辑/排序/图标。
         ctx.effect(() => ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
-          key: PANEL_ID,
+          key: MANAGE_PANEL_ID,
           locale: NS,
           inject: () => ({ controller }),
-        }, MainPanel)), 'aiwa: main panel');
+        }, ManagePanel)), 'aiwa: manage panel');
+
+        // 面板列表的「更多」菜单：入口行打开站点管理面板。
+        ctx.effect(() => ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
+          name: 'sidebar.panellist.actions',
+          id: MANAGE_PANEL_ID,
+          order: 10,
+          locale: NS,
+        }, makeMoreMenuRow(t, () => openPanelById(MANAGE_PANEL_ID)))), 'aiwa: more menu row');
 
         ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
@@ -2656,7 +3075,8 @@ window.__ModuleLoader__.load({
 
         const openPanel = () => {
           try {
-            ctx.layout.selectPanel(PANEL_ID);
+            const sites = sitesForSidebar(readSites());
+            ctx.layout.selectPanel(sites.length ? panelIdOf(sites[0].id) : panelIdOf('setup'));
           } catch (error) {
             log('warn', '[aiwa] open panel from settings failed', error && error.message);
           }
@@ -2680,15 +3100,20 @@ window.__ModuleLoader__.load({
         // 插件卸载 / HMR：释放 lease、移除容器、断开观察者。
         ctx.effect(() => () => controller.host.dispose(), 'aiwa: guest lifetime');
 
+        // 动态注册的收尾：插件卸载时把每站的左栏行与面板一起注销（不动选中态）。
+        ctx.effect(() => () => {
+          for (const id of [...registered.keys()]) unregisterSite(id, false);
+          unregisterSetup();
+        }, 'aiwa: dynamic slots');
+
         // T13：只在页面本次运行的首次 apply 生效；插件 HMR 重载不应把正在看面板的用户踢回会话。
         if (!globalThis.__aiwaStartupGuarded) {
           globalThis.__aiwaStartupGuarded = true;
           ctx.effect(() => {
             try {
-              const info = ctx.layout.panelInfo;
-              const active = info && typeof info.getSnapshot === 'function' ? info.getSnapshot().activePanelId : null;
-              if (active === PANEL_ID) {
-                log('log', '[aiwa] active panel was this panel; selectPanel(null) back to conversation');
+              const active = currentPanelId();
+              if (typeof active === 'string' && active.indexOf(NS + ':') === 0) {
+                log('log', '[aiwa] active panel was ours (%s); back to conversation', active);
                 ctx.layout.selectPanel(null);
               }
             } catch (error) {
@@ -2697,8 +3122,11 @@ window.__ModuleLoader__.load({
           }, 'aiwa: startup panel guard');
         }
 
-        log('log', '[aiwa] client ready; bridge=%s protocol=%s', bridgeInfo.ready ? 'ok' : 'unavailable',
-          bridgeInfo.protocol === null ? 'n/a' : String(bridgeInfo.protocol));
+        syncSites();
+        log('log', '[aiwa] client ready; bridge=%s protocol=%s sites=%d',
+          bridgeInfo.ready ? 'ok' : 'unavailable',
+          bridgeInfo.protocol === null ? 'n/a' : String(bridgeInfo.protocol),
+          registered.size);
       },
     };
   },

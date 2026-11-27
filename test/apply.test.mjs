@@ -49,11 +49,14 @@ test('apply：注册左栏行 / 主面板 / 宿主浮层 / 设置分区，不抛
   assert.ok(names.includes('shell.overlay'));
   assert.ok(names.includes('settings.section'));
   assert.ok(names.includes('settings.section.icon'));
-  const panel = registered.find((spec) => spec.name === 'sidebar.panellist');
-  assert.equal(panel.id, 'ai-webapps:deepseek');
+  assert.ok(names.includes('sidebar.panellist.actions'));
+  const panel = registered.find((spec) => spec.name === 'sidebar.panellist' && spec.id === 'ai-webapps:deepseek');
   assert.equal(panel.order, 50);
-  const main = registered.find((spec) => spec.name === 'main');
+  const main = registered.find((spec) => spec.name === 'main' && spec.key === 'ai-webapps:deepseek');
   assert.equal(main.key, 'ai-webapps:deepseek');
+  // 管理面板与「更多」菜单入口各自注册一次。
+  assert.ok(registered.some((spec) => spec.name === 'main' && spec.key === 'ai-webapps:manage'));
+  assert.ok(registered.some((spec) => spec.name === 'sidebar.panellist.actions' && spec.id === 'ai-webapps:manage'));
 });
 
 test('apply：启动守卫只在页面首次运行时生效一次', () => {
