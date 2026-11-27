@@ -98,6 +98,32 @@ test('formatStamp：月/日 时:分，空值返回空串', () => {
   assert.match(T.formatStamp(1700000000000), /^\d{2}\/\d{2} \d{2}:\d{2}$/);
 });
 
+test('数量文案：英文单复数与中文同文案', () => {
+  const zh = (key) => T.zh[key];
+  const en = (key) => T.en[key];
+  assert.equal(T.countText(zh, 1, 'sitesKeysOne', 'sitesKeys'), '1 键');
+  assert.equal(T.countText(zh, 3, 'sitesKeysOne', 'sitesKeys'), '3 键');
+  assert.equal(T.countText(en, 1, 'sitesKeysOne', 'sitesKeys'), '1 key');
+  assert.equal(T.countText(en, 3, 'sitesKeysOne', 'sitesKeys'), '3 keys');
+  assert.equal(T.countText(en, 1, 'sitesCookiesOne', 'sitesCookies'), '1 cookie');
+  assert.equal(T.countText(en, 2, 'sitesCookiesOne', 'sitesCookies'), '2 cookies');
+  assert.equal(T.countText(en, 0, 'sitesCookiesOne', 'sitesCookies'), '0 cookies');
+  assert.equal(T.loadedText(en, 0), 'Loaded 0 sites');
+  assert.equal(T.loadedText(en, 1), 'Loaded 1 site');
+  assert.equal(T.loadedText(en, 2), 'Loaded 2 sites');
+  assert.equal(T.loadedText(zh, 1), '已加载 1 个站点');
+});
+
+test('快照文案：状态 + 时间 + 计数 + 大小，英文单数正确', () => {
+  const en = (key) => T.en[key];
+  const snapshot = { savedAt: 1700000000000, stale: false, keys: 1, cookies: 1, size: 2048 };
+  const line = T.snapshotLineText(en, snapshot);
+  assert.match(line, /^Saved · \d{2}\/\d{2} \d{2}:\d{2} · 1 key · 1 cookie · 2\.0 KB$/);
+  assert.ok(T.snapshotLineText(en, null).length > 0);
+  const stale = T.snapshotLineText(en, { savedAt: 0, stale: true, keys: 2, cookies: 0, size: 0 });
+  assert.match(stale, /^Expired · — · 2 keys · 0 cookies · 0 KB$/);
+});
+
 test('宽松快照判定：没有 token 键的快照不按 token 丢失判失效', () => {
   const deepseek = T.LOGIN_HINTS.deepseek;
   assert.equal(T.snapshotHasTokenKey({ localStorage: { userToken: 'x' } }, deepseek), true);

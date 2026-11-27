@@ -39,6 +39,30 @@ test('中文文案使用全角标点与省略号', () => {
   }
 });
 
+test('字典里没有未使用的键（P5 收敛后防止漂移）', () => {
+  const source = fs.readFileSync(path.join(root, 'client.js'), 'utf8');
+  const unused = Object.keys(T.zh).filter((key) => !source.includes("'" + key + "'"));
+  assert.deepEqual(unused, [], '这些键在 client.js 里已不再出现');
+});
+
+test('数量文案：英文有单数键并与中文键对齐', () => {
+  for (const base of ['sitesKeys', 'sitesCookies', 'sitesLoaded']) {
+    const one = base + 'One';
+    assert.ok(one in T.zh && one in T.en, `${one} 缺失`);
+  }
+  assert.equal(T.en.sitesLoadedOne.includes('%d'), false, '英文单数键不应再带占位符');
+  assert.ok(T.zh.sitesLoadedOne.includes('1'), '中文单数键写明 1');
+});
+
+test('locale 元数据已同步多站点名称', () => {
+  for (const file of ['locale/zh.json', 'locale/en.json']) {
+    const meta = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8')).meta;
+    assert.equal(meta.title, 'AI Site Router');
+    assert.ok(!meta.title.includes('DeepSeek'), `${file} 标题仍是单站口径`);
+    assert.ok(meta.description.length > 40, `${file} 描述过短`);
+  }
+});
+
 test('locale 元数据可解析，detail 指向存在的文件', () => {
   for (const file of ['locale/zh.json', 'locale/en.json']) {
     const meta = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8')).meta;
