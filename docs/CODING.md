@@ -59,7 +59,7 @@ node tools/cdp-eval.mjs eval "1+1"
 - 所有注册（slot / listener / timer / lease / DOM 容器）必须成对释放，统一放在 `ctx.effect` 或 `apply` 内的清理函数里；插件重载不得留下孤儿 guest。
 - 文本走 `ctx.locale`（先 `zh` + `en` 两份字典），不把中文硬编码进组件；面板 id 用 `ai-webapps:<siteId>`，存储键用 `dsh-ai-webapps.<name>.v1`。
 - 日志统一前缀 `[aiwa]`；只打键名/状态/错误码，不打 token、cookie 值。
-- 单文件优先：全部实现放在 `client.js` 内（约 900–3600 行；V1 诊断面板后约 1900 行，V2 数据层约 2300 行、P2 多会话约 2700 行、P3 多站槽位约 3100 行）。模块化拆分仍待确认宿主是否支持相对导入（`exports["./client"]` 只有单入口，见 `plans/05` D12）；拆分前以「纯函数集中放、按区块注释分段」维持可读性。
+- 单文件优先：全部实现放在 `client.js` 内（约 900–4600 行；V1 诊断面板后约 1900 行，V2 数据层约 2300 行、P2 多会话约 2700 行、P3 多站槽位约 3100 行、P4 界面（编辑器/图标选择器/关闭页面）约 4240 行）。模块化拆分仍待确认宿主是否支持相对导入（`exports["./client"]` 只有单入口，见 `plans/05` D12）；拆分前以「纯函数集中放、按区块注释分段」维持可读性。
 
 ### 4.1 文案术语（中英对照）
 
@@ -82,7 +82,7 @@ node tools/cdp-eval.mjs eval "1+1"
 
 ## 5. 测试与门禁
 
-- 提交/交付前：`node --check client.js`、`node --check index.js`；`node --test`（41 条断言，零依赖）；`npm pkg`/JSON 可解析。
+- 提交/交付前：`node --check client.js`、`node --check index.js`；`node --test`（76 条断言，零依赖）；`npm pkg`/JSON 可解析。
 - 纯逻辑（回填判定、崩溃重建门、采集过滤、脱敏、文案键集）必须有测试；测试只读 `client.js` 的 `__test` 出口，不启动宿主。
 - M0 六项验收必须真机跑通并记录在 `docs/plans/01`；未跑通不标完成。
 - 不修改 profile 文件；安装失败先重启 DSH 再重试。
