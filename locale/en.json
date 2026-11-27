@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "DeepSeek web panel",
-    "description": "Embeds the DeepSeek web chat in a DSH main panel. Switching panels keeps the page loaded, and one sign-in per machine survives a restart. Open the DeepSeek row in the left sidebar; the toolbar offers refresh, open in the system browser, copy link, and clear sign-in. Desktop only; each machine signs in once.",
+    "title": "AI Site Router",
+    "description": "Puts several AI web apps in the DSH main panel: one sidebar row per site, switching never reloads, and one sign-in survives restarts on this machine. Add, rename, reorder, enable or disable sites, and change their icons; open the site manager from the sidebar More menu. Desktop only; each machine signs in once; some sites (like Gemini) do not promise a restart-persisted sign-in.",
     "detail": "docs/plugin/DETAIL.md"
   }
 }

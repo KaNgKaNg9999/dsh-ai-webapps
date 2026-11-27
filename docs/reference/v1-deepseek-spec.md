@@ -1,9 +1,10 @@
-> 状态：当前设计事实源（V1，2026-11-26 迁入）｜适用：DSH Desktop 0.2.2-rc.5
+> 状态：**V1 历史事实源**（2026-11-27 起被 V2 取代部分范围）；适用：DSH Desktop 0.2.2-rc.5
 > 来源：讨论工作区 `D:\dsh\dsh-02_plugin_create\v1-deepseek-spec.md`（内容快照；后续修改以本文件为准）
 
 # V1 规格 v2 — DeepSeek 网页面板（dsh-ai-webapps）
 
-> 状态：**已实现并通过验收**（M0 六项 + M1 五项，1.0.0，2026-11-27）；T1–T14 决策未变
+> 状态：**已实现并通过验收**（M0 六项 + M1 五项，1.0.0，2026-11-27）
+> **V2 取代关系（2026-11-27）**：多站点设计见 [v2-multi-site.md](v2-multi-site.md)，它**取代** T1（只做 DeepSeek）、T8（工具栏四键）、T10（单站图标）与下方「1. 范围」段；**保持** T2（包名/存储键）、T3–T7、T9、T11、T12（总分区 key）、T13（启动守卫）、T14（每台机器各自登录一次）。本文其余内容作为 V1 行为基线继续有效。
 > 前序：[ai-webapps-feasibility.md](ai-webapps-feasibility.md)（可行性）、[ai-webapps-review.md](ai-webapps-review.md)（第一轮评审）
 > 环境：DSH Desktop 0.2.2-rc.5 / profile `desktop` / `app.asar` 已还原为官方原版
 
@@ -13,24 +14,26 @@
 
 | # | 决策 | 值 |
 |---|---|---|
-| T1 | V1 范围 | 只做 DeepSeek；数据结构按多站设计 |
+| T1 | V1 范围 | 只做 DeepSeek；数据结构按多站设计（**V2 已取代：多站，见 v2-multi-site.md**） |
 | T2 | 命名 | 包 `dsh-ai-webapps`；面板 `ai-webapps:deepseek`；键 `dsh-ai-webapps.sites.v1` / `.snapshot.v1` |
 | T3 | 快照存储 | `dsh-app` 页面的 localStorage（不引入 Host 半区） |
 | T4 | 快照内容 | 全量 localStorage（单值 >64KB 跳过）+ 可读 cookie；**不含 IndexedDB** |
 | T5 | **宿主容器** | **`shell.overlay` 里的单例容器**（`position:fixed`，永不移动）；退路 body fixed |
 | T6 | 回填闪烁 | 宿主在 guest 首次加载完成且回填落定前保持隐藏（显示加载卡片），不出现未登录闪（2026-11-26 重启实测后修订） |
 | T7 | 启动行为 | 不自动抢占主面板（见 T13） |
-| T8 | 工具栏 | 刷新 / 在系统浏览器打开 / 复制链接 / 清除登录 |
+| T8 | 工具栏 | 刷新 / 在系统浏览器打开 / 复制链接 / 清除登录（**V2 已取代：再加站名插值、四色状态点与「关闭页面」**） |
 | T9 | asar 补丁 | 不依赖；已还原官方原版 |
-| T10 | 图标 | 自绘 SVG（DeepSeek 蓝底 + 简化鲸鱼） |
+| T10 | 图标 | 自绘 SVG（DeepSeek 蓝底 + 简化鲸鱼）（**V2 已取代：每站官方 favicon / 简笔 / 文字 / 颜色，内置站仍是鲸鱼**） |
 | T11 | 安装 | 我在工作区生成 bundle 并 `install_bundle` |
-| T12 | **分区 key** | **一个总 key `ai-webapps:shared`**（V1 单站也用总 key） |
+| T12 | **分区 key** | **一个总 key `ai-webapps:shared`**（V1 单站也用总 key；**V2 保持**，同域共享 cookie 写进限制） |
 | T13 | **启动选中态** | 若 `activePanelId` 是我们的 id → `selectPanel(null)` 强制回会话 |
 | T14 | **登录态跨机** | **每台机器各自登录一次**；V1 不做登录态迁移 |
 
 ---
 
 ## 1. 范围
+
+> V2 已取代本节：多站点、增删排序、启停、图标、保活与设置页/管理面板见 [v2-multi-site.md](v2-multi-site.md)。
 
 **做**：左栏一行 → 主面板全宽 DeepSeek 网页 → 切面板不重载 → 登录一次后同机重启无感。
 **不做**：站点增删排序、登录态导出/导入、Gemini/Grok、任何 `app.asar` 改动、登录态跨机迁移。

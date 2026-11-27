@@ -59,13 +59,20 @@ node tools/cdp-eval.mjs eval "1+1"
 - 所有注册（slot / listener / timer / lease / DOM 容器）必须成对释放，统一放在 `ctx.effect` 或 `apply` 内的清理函数里；插件重载不得留下孤儿 guest。
 - 文本走 `ctx.locale`（先 `zh` + `en` 两份字典），不把中文硬编码进组件；面板 id 用 `ai-webapps:<siteId>`，存储键用 `dsh-ai-webapps.<name>.v1`。
 - 日志统一前缀 `[aiwa]`；只打键名/状态/错误码，不打 token、cookie 值。
-- 单文件优先：全部实现放在 `client.js` 内（约 900–4600 行；V1 诊断面板后约 1900 行，V2 数据层约 2300 行、P2 多会话约 2700 行、P3 多站槽位约 3100 行、P4 界面（编辑器/图标选择器/关闭页面）约 4240 行）。模块化拆分仍待确认宿主是否支持相对导入（`exports["./client"]` 只有单入口，见 `plans/05` D12）；拆分前以「纯函数集中放、按区块注释分段」维持可读性。
+- 单文件优先：全部实现放在 `client.js` 内（约 900–4600 行；V1 诊断面板后约 1900 行，V2 数据层约 2300 行、P2 多会话约 2700 行、P3 多站槽位约 3100 行、P4 界面约 4240 行、P5 文案收敛后约 4230 行）。模块化拆分仍待确认宿主是否支持相对导入（`exports["./client"]` 只有单入口，见 `plans/05` D12）；拆分前以「纯函数集中放、按区块注释分段」维持可读性。
 
 ### 4.1 文案术语（中英对照）
 
 | 概念 | 中文 | English | 约束 |
 |---|---|---|---|
-| 产品名 | DeepSeek 网页面板 | DeepSeek web panel | 标题/详情用全名；左栏与设置导航用短名「DeepSeek 网页」/「DeepSeek web」 |
+| 产品名 | AI Site Router | AI Site Router | 标题/详情用产品名；V1 遗留的「DeepSeek 网页」只出现在历史文档与内置站短名 |
+| 站点 | 站点 | site | 内置站保留专名「DeepSeek」；不写「网站」「页面」 |
+| 启用/停用 | 启用 / 停用 | enable / disable | 开关文案用「已启用/已停用」；不写「打开/关闭站点」 |
+| 释放页面 | 释放页面 | release page | 与「关闭页面」区分：前者在管理面板批量操作，后者是面板工具栏动作 |
+| 关闭页面 | 关闭页面 | close page | 只释放页面、保留登录；不等同「停用」 |
+| 免登录 | 免登录：可用/未知/不可用 | sign-in persistence: available/unknown/unavailable | 面向用户不写「快照可恢复」；能力标注以站点实际落点为准 |
+| 站点管理 | 站点管理 | site manager | 面板标题用「站点管理」，入口文案「AI Site Router · 站点管理…」 |
+| 页面保活 | 页面保活 | page keep-alive | 口径：只影响本次运行，重启后页面重新加载、登录靠快照恢复 |
 | 面板 | 面板 | panel | 不写「面板页」；英文 `main panel` |
 | 登录 | 登录 / 重新登录 | sign-in（名词）/ sign in（动词） | 不用「登陆」；`Clear sign-in` 是按钮 |
 | 快照 | 登录快照 | saved sign-in / snapshot | 面向用户写 "saved sign-in"；诊断与文档可用 snapshot |
@@ -75,14 +82,15 @@ node tools/cdp-eval.mjs eval "1+1"
 | lease | 容器 lease | lease | 只在诊断卡出现 |
 | 平台 | DSH 桌面端 | DSH Desktop | 不写「桌面版」「客户端」 |
 
-- 中文用全角标点，省略号统一 `…`；拉丁字母/数字与中文之间保留一个半角空格（如 `DeepSeek 网页面板`）。
+- 中文用全角标点，省略号统一 `…`；拉丁字母/数字与中文之间保留一个半角空格（如 `AI Site Router 站点管理`）。
 - 英文标题/按钮/标签用 sentence case：只有首词与专有名词大写（`Copy diagnostics`、`Open in system browser`）。
+- 数量文案英文要分单复数（`1 key` / `2 keys`、`Loaded 1 site` / `Loaded 2 sites`）：键用 `…One` 后缀配对，代码走 `countText()` / `loadedText()`，不要只写 `%d keys`。
 - 失败提示必须带下一步（如「请手动复制地址」）；不把 `guest` / `lease` / `backfill` / `token` 这类内部词放进普通用户可见文案。
-- `zh` / `en` 两份字典必须键集相同、值非空；新增文案一次补齐两边（T6 后有自动断言）。
+- `zh` / `en` 两份字典必须键集相同、值非空、**没有未使用的键**（`test/locale.test.mjs` 断言键集与值，未用键靠 P5 收敛后复查）；新增文案一次补齐两边。
 
 ## 5. 测试与门禁
 
-- 提交/交付前：`node --check client.js`、`node --check index.js`；`node --test`（76 条断言，零依赖）；`npm pkg`/JSON 可解析。
+- 提交/交付前：`node --check client.js`、`node --check index.js`；`node --test`（78 条断言，零依赖）；`npm pkg`/JSON 可解析。
 - 纯逻辑（回填判定、崩溃重建门、采集过滤、脱敏、文案键集）必须有测试；测试只读 `client.js` 的 `__test` 出口，不启动宿主。
 - M0 六项验收必须真机跑通并记录在 `docs/plans/01`；未跑通不标完成。
 - 不修改 profile 文件；安装失败先重启 DSH 再重试。
