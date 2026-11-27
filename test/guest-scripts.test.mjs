@@ -77,3 +77,25 @@ test('注入：payload 含引号/尖括号也能安全序列化', () => {
   assert.equal(store.get('a"b'), '</script>');
   assert.equal(store.get('c\\d'), 'e');
 });
+
+test('探针：按站点 hints 识别登录路径与 token 键（自建站）', () => {
+  const script = T.buildProbeScript({ loginPaths: ['/passport'], tokenKeys: ['authtoken'] });
+  const { result } = runGuestScript(script, {
+    entries: { authtoken: 'x', unrelated: 'y' },
+    pathname: '/passport/login',
+  });
+  assert.equal(result.login, true);
+  assert.equal(result.token, true);
+  assert.deepEqual(result.keys.sort(), ['authtoken', 'unrelated']);
+});
+
+test('采集：按站点 hints 识别 token 键（自建站）', () => {
+  const script = T.buildCollectScript({ loginPaths: ['/passport'], tokenKeys: ['authtoken'] });
+  const { result } = runGuestScript(script, {
+    entries: { authtoken: 'abc', unrelated: 'v' },
+    pathname: '/',
+  });
+  assert.equal(result.login, false);
+  assert.equal(result.token, true);
+  assert.deepEqual(Object.keys(result.entries).sort(), ['authtoken', 'unrelated']);
+});

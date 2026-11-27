@@ -18,11 +18,13 @@ window.__ModuleLoader__.load({
     const SNAPSHOT_KEY = 'dsh-ai-webapps.snapshot.v1';
     const SITES_KEY = 'dsh-ai-webapps.sites.v1';
     const SITE_ID = 'deepseek';
+    const SITE_TABLE_VERSION = 2;
+    const SITE_NAME_MAX = 16;
+    const SITES_LIMIT = 12;
     const SNAPSHOT_SINGLE_LIMIT = 64 * 1024;
     const SNAPSHOT_TOTAL_LIMIT = 512 * 1024;
     const COLLECT_DELAY_MS = 1500;
     const POLL_INTERVAL_MS = 20000;
-    const SITE_DEF = { id: SITE_ID, name: 'DeepSeek', url: SITE_URL, order: 0, enabled: true };
     const HIDDEN_TRANSFORM = 'translateX(-200vw)';
     const CRASH_RESTART_DELAY_MS = 600;
     const MAX_CRASH_RESTARTS = 3;
@@ -122,6 +124,283 @@ window.__ModuleLoader__.load({
     function countCookies(cookie) {
       if (typeof cookie !== 'string' || cookie === '') return 0;
       return cookie.split(';').filter((part) => part.trim() !== '').length;
+    }
+
+    // ── 站点表（V2 数据层，纯函数）──────────────────────────────────────
+    // 结构 {version:2, sites:[{id,name,url,order,enabled,builtin,icon}]}；存储键沿用
+    // sites.v1，读时兼容 v1 表并就地迁移（不新建 v2 键，避免孤儿键）。
+
+    /** 内置站（不可删除、名称与地址只读）。每次返回新对象，避免被调用方改到常量。 */
+    function builtinSite() {
+      return {
+        id: SITE_ID,
+        name: 'DeepSeek',
+        url: SITE_URL,
+        order: 0,
+        enabled: true,
+        builtin: true,
+        icon: { kind: 'favicon' },
+      };
+    }
+
+    function normalizeIcon(icon) {
+      if (!icon || typeof icon !== 'object') return { kind: 'favicon' };
+      const kinds = ['favicon', 'preset', 'text', 'upload'];
+      const kind = kinds.indexOf(icon.kind) >= 0 ? icon.kind : 'favicon';
+      const result = { kind };
+      if (typeof icon.value === 'string' && icon.value) result.value = icon.value.slice(0, 2048);
+      if (typeof icon.color === 'string' && icon.color) result.color = icon.color.slice(0, 32);
+      return result;
+    }
+
+    /** 域名里"注册域"那一段（处理 co.uk / com.cn 这类两段后缀）。 */
+    function registrableLabel(labels) {
+      const parts = Array.isArray(labels) ? labels.filter(Boolean) : [];
+      if (!parts.length) return '';
+      const second = parts.length >= 2 ? parts[parts.length - 2] : '';
+      if (parts.length >= 3 && ['co', 'com', 'net', 'org', 'gov', 'edu'].indexOf(second) >= 0) {
+        return parts[parts.length - 3];
+      }
+      return second || parts[0];
+    }
+
+    /** 站点 id：取最能区分站点的域名标签（chat.deepseek.com → deepseek，gemini.google.com → gemini）；生成即固定。 */
+    function slugSiteId(host, taken) {
+      const labels = String(host || '').toLowerCase().split('.').filter(Boolean);
+      const generic = ['www', 'm', 'chat', 'app', 'web'];
+      let base = '';
+      if (labels.length >= 3 && generic.indexOf(labels[0]) < 0) base = labels[0];
+      if (!base) base = registrableLabel(labels);
+      base = String(base || 'site').toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '') || 'site';
+      const used = Array.isArray(taken) ? taken : [];
+      let id = base;
+      let suffix = 2;
+      while (used.indexOf(id) >= 0) {
+        id = base + '-' + suffix;
+        suffix += 1;
+      }
+      return id;
+    }
+
+    /** 站点地址：只收 https；允许省略协议（自动补 https://）；去 query/hash 与尾斜杠。 */
+    function normalizeSiteUrl(input) {
+      const text = typeof input === 'string' ? input.trim() : '';
+      if (!text) return { ok: false, url: '', host: '', reason: 'invalidUrl' };
+      let parsed = null;
+      try {
+        parsed = new URL(text);
+      } catch (error) {
+        try {
+          parsed = new URL('https://' + text);
+        } catch (nested) {
+          return { ok: false, url: '', host: '', reason: 'invalidUrl' };
+        }
+      }
+      if (!parsed || parsed.protocol !== 'https:') return { ok: false, url: '', host: '', reason: 'invalidUrl' };
+      if (parsed.hostname.indexOf('.') < 0) return { ok: false, url: '', host: '', reason: 'invalidUrl' };
+      if (parsed.username || parsed.password) return { ok: false, url: '', host: '', reason: 'invalidUrl' };
+      const host = parsed.hostname.toLowerCase();
+      const origin = 'https://' + parsed.host.toLowerCase();
+      const pathname = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/+$/, '') : '';
+      return { ok: true, url: origin + pathname, host, reason: null };
+    }
+
+    /** 站点名：1–16 字，与其它站（含内置站）重名拒绝；selfId 用于改名时排除自己。 */
+    function validateSiteName(name, table, selfId) {
+      const text = typeof name === 'string' ? name.trim() : '';
+      if (text.length < 1 || text.length > SITE_NAME_MAX) return { ok: false, reason: 'invalidName' };
+      const sites = table && Array.isArray(table.sites) ? table.sites : [];
+      const lower = text.toLowerCase();
+      const duplicate = sites.some((site) => site && site.id !== selfId
+        && String(site.name || '').trim().toLowerCase() === lower);
+      return duplicate ? { ok: false, reason: 'dupName' } : { ok: true, reason: null };
+    }
+
+    function sameIcon(left, right) {
+      return JSON.stringify(normalizeIcon(left)) === JSON.stringify(normalizeIcon(right));
+    }
+
+    /**
+     * v1 → v2 迁移（纯函数）：补齐字段、复原内置站、按数组下标重排 order、丢掉无效条目。
+     * 返回 `{table, migrated, dropped}`；`migrated` 为真表示调用方需要写回。
+     */
+    function migrateSites(raw) {
+      let parsed = raw;
+      if (typeof raw === 'string') {
+        try {
+          parsed = JSON.parse(raw);
+        } catch (error) {
+          parsed = null;
+        }
+      }
+      const fallback = { table: { version: SITE_TABLE_VERSION, sites: [builtinSite()] }, migrated: true, dropped: 0 };
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.sites)) return fallback;
+
+      let changed = parsed.version !== SITE_TABLE_VERSION;
+      let dropped = 0;
+      const sites = [];
+      const usedIds = [];
+      for (const entry of parsed.sites) {
+        if (!entry || typeof entry !== 'object') {
+          dropped += 1;
+          continue;
+        }
+        const rawId = typeof entry.id === 'string' ? entry.id.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-') : '';
+        const urlInfo = normalizeSiteUrl(entry.url);
+        if (!rawId || usedIds.indexOf(rawId) >= 0 || !urlInfo.ok) {
+          dropped += 1;
+          continue;
+        }
+        usedIds.push(rawId);
+        const builtin = rawId === SITE_ID;
+        const name = builtin
+          ? 'DeepSeek'
+          : (typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, SITE_NAME_MAX) : rawId);
+        const url = builtin ? SITE_URL : urlInfo.url;
+        const enabled = entry.enabled !== false;
+        const icon = normalizeIcon(entry.icon);
+        const order = sites.length;
+        if (entry.builtin !== builtin || entry.name !== name || entry.url !== url
+          || entry.enabled !== enabled || entry.order !== order || !sameIcon(entry.icon, icon)) {
+          changed = true;
+        }
+        sites.push({ id: rawId, name, url, order, enabled, builtin, icon });
+      }
+      if (!sites.some((site) => site.id === SITE_ID)) {
+        sites.unshift(builtinSite());
+        sites.forEach((site, index) => { site.order = index; });
+        changed = true;
+      }
+      return { table: { version: SITE_TABLE_VERSION, sites }, migrated: changed || dropped > 0, dropped };
+    }
+
+    function normalizeSiteTable(table) {
+      return migrateSites(table).table;
+    }
+
+    /** 读站点表：v1 表在首次读取时就地迁移并写回。 */
+    function readSites() {
+      let raw = null;
+      try {
+        raw = localStorage.getItem(SITES_KEY);
+      } catch (error) {
+        raw = null;
+      }
+      const result = migrateSites(raw);
+      if (result.migrated) writeSites(result.table);
+      return result.table;
+    }
+
+    function writeSites(table) {
+      try {
+        localStorage.setItem(SITES_KEY, JSON.stringify(normalizeSiteTable(table)));
+        return true;
+      } catch (error) {
+        log('warn', '[aiwa] sites table write failed', error && error.message);
+        return false;
+      }
+    }
+
+    /** 增站：校验 → 生成稳定 id → 追加到末尾（默认启用）。 */
+    function addSite(table, input) {
+      const base = normalizeSiteTable(table);
+      if (base.sites.length >= SITES_LIMIT) return { ok: false, reason: 'limit', table: base };
+      const urlInfo = normalizeSiteUrl(input && input.url);
+      if (!urlInfo.ok) return { ok: false, reason: 'invalidUrl', table: base };
+      const duplicateUrl = base.sites.some((site) => normalizeSiteUrl(site.url).url === urlInfo.url);
+      if (duplicateUrl) return { ok: false, reason: 'dupUrl', table: base };
+      const nameCheck = validateSiteName(input && input.name, base, null);
+      if (!nameCheck.ok) return { ok: false, reason: nameCheck.reason, table: base };
+      const site = {
+        id: slugSiteId(urlInfo.host, base.sites.map((entry) => entry.id)),
+        name: String(input.name).trim(),
+        url: urlInfo.url,
+        order: base.sites.length,
+        enabled: true,
+        builtin: false,
+        icon: normalizeIcon(input && input.icon),
+      };
+      return { ok: true, reason: null, site, table: { version: SITE_TABLE_VERSION, sites: base.sites.concat([site]) } };
+    }
+
+    /** 改站：内置站忽略 name/url；改地址时由调用方清该站快照（snapshotCleared）。 */
+    function updateSite(table, id, patch) {
+      const base = normalizeSiteTable(table);
+      const index = base.sites.findIndex((site) => site.id === id);
+      if (index < 0) return { ok: false, reason: 'missing', table: base, snapshotCleared: false };
+      const current = base.sites[index];
+      const next = Object.assign({}, current);
+      let snapshotCleared = false;
+      if (!current.builtin) {
+        if (patch && patch.url !== undefined) {
+          const urlInfo = normalizeSiteUrl(patch.url);
+          if (!urlInfo.ok) return { ok: false, reason: 'invalidUrl', table: base, snapshotCleared: false };
+          const duplicateUrl = base.sites.some((site) => site.id !== id && normalizeSiteUrl(site.url).url === urlInfo.url);
+          if (duplicateUrl) return { ok: false, reason: 'dupUrl', table: base, snapshotCleared: false };
+          if (urlInfo.url !== normalizeSiteUrl(current.url).url) {
+            next.url = urlInfo.url;
+            snapshotCleared = true;
+          }
+        }
+        if (patch && patch.name !== undefined) {
+          const nameCheck = validateSiteName(patch.name, base, id);
+          if (!nameCheck.ok) return { ok: false, reason: nameCheck.reason, table: base, snapshotCleared: false };
+          next.name = String(patch.name).trim();
+        }
+      }
+      if (patch && patch.icon !== undefined) next.icon = normalizeIcon(patch.icon);
+      if (patch && patch.enabled !== undefined) next.enabled = patch.enabled !== false;
+      if (patch && typeof patch.order === 'number' && !Number.isNaN(patch.order)) next.order = patch.order;
+      const sites = base.sites.slice();
+      sites[index] = next;
+      const ordered = sites.slice().sort((left, right) => left.order - right.order);
+      return {
+        ok: true,
+        reason: null,
+        site: next,
+        snapshotCleared,
+        table: { version: SITE_TABLE_VERSION, sites: ordered },
+      };
+    }
+
+    /** 删站：内置站拒绝；剩下的站按新下标重排 order。 */
+    function removeSite(table, id) {
+      const base = normalizeSiteTable(table);
+      const target = base.sites.find((site) => site.id === id);
+      if (!target) return { ok: false, reason: 'missing', table: base };
+      if (target.builtin) return { ok: false, reason: 'builtin', table: base };
+      const sites = base.sites
+        .filter((site) => site.id !== id)
+        .map((site, index) => Object.assign({}, site, { order: index }));
+      return { ok: true, reason: null, site: target, table: { version: SITE_TABLE_VERSION, sites } };
+    }
+
+    /** 排序：delta<0 上移、>0 下移；到端返回 edge 且表不变。 */
+    function moveSite(table, id, delta) {
+      const base = normalizeSiteTable(table);
+      const index = base.sites.findIndex((site) => site.id === id);
+      if (index < 0) return { ok: false, reason: 'missing', table: base };
+      const target = index + (delta < 0 ? -1 : 1);
+      if (target < 0 || target >= base.sites.length) return { ok: true, reason: 'edge', table: base };
+      const sites = base.sites.slice();
+      const moved = sites.splice(index, 1)[0];
+      sites.splice(target, 0, moved);
+      return {
+        ok: true,
+        reason: null,
+        table: {
+          version: SITE_TABLE_VERSION,
+          sites: sites.map((site, position) => Object.assign({}, site, { order: position })),
+        },
+      };
+    }
+
+    /** 左栏注册的唯一输入：启用的站点，按 order 升序。 */
+    function sitesForSidebar(table) {
+      return normalizeSiteTable(table)
+        .sites.filter((site) => site.enabled !== false)
+        .slice()
+        .sort((left, right) => left.order - right.order);
     }
 
     /** 回填校验判定：有 token 且不在登录路径才算恢复成功。 */
@@ -418,58 +697,113 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 登录识别预设：每个站点在「登录路径」与「token 键」上的形态不同，
+     * 探针与采集脚本按站点取 hints；未命中的自建站走保守的 default。
+     */
+    const LOGIN_HINTS = {
+      deepseek: { loginPaths: ['sign_in', 'signin', 'login'], tokenKeys: ['usertoken', 'token'] },
+      tongyi: { loginPaths: ['login', 'signin', 'sign_in'], tokenKeys: ['token', 'ticket'] },
+      kimi: { loginPaths: ['login', 'signin', 'sign_in'], tokenKeys: ['token'] },
+      gemini: { loginPaths: ['signin', 'login', 'auth'], tokenKeys: ['token'] },
+      default: { loginPaths: ['sign_in', 'signin', 'login', 'auth'], tokenKeys: ['token'] },
+    };
+
+    /** 按站点选登录识别 hints：先看 id，再看域名注册段，最后走 default。 */
+    function siteLoginHints(site) {
+      const id = site && site.id ? String(site.id).toLowerCase() : '';
+      if (id && LOGIN_HINTS[id]) return LOGIN_HINTS[id];
+      const host = site && site.url ? (normalizeSiteUrl(site.url).host || '') : '';
+      if (host) {
+        const label = registrableLabel(host.split('.'));
+        if (label && LOGIN_HINTS[label]) return LOGIN_HINTS[label];
+      }
+      return LOGIN_HINTS.default;
+    }
+
+    function resolveHints(hints) {
+      if (hints && Array.isArray(hints.loginPaths) && Array.isArray(hints.tokenKeys)) return hints;
+      return LOGIN_HINTS.default;
+    }
+
+    /**
      * guest 内探针：只返回键名、是否带 token 键、是否在登录路径。
      * 不把值写进日志；执行结果由宿主决定是否落盘。
      */
-    const GUEST_PROBE_SCRIPT = [
-      '(function () {',
-      '  var keys = [], token = false;',
-      '  try {',
-      '    for (var i = 0; i < localStorage.length && keys.length < 60; i++) {',
-      '      var key = localStorage.key(i);',
-      '      if (key === null) continue;',
-      '      keys.push(key);',
-      '      var value = localStorage.getItem(key) || "";',
-      '      if (String(key).toLowerCase().indexOf("token") >= 0 && value.length > 0) token = true;',
-      '    }',
-      '  } catch (error) {}',
-      '  var path = String(location.pathname || "").toLowerCase();',
-      '  var login = path.indexOf("sign_in") >= 0 || path.indexOf("signin") >= 0 || path.indexOf("login") >= 0;',
-      '  return JSON.stringify({ url: location.href, path: location.pathname, login: login, token: token, keys: keys });',
-      '})()',
-    ].join('\n');
+    function buildProbeScript(hints) {
+      const spec = resolveHints(hints);
+      return [
+        '(function () {',
+        '  var loginPaths = ' + JSON.stringify(spec.loginPaths) + ';',
+        '  var tokenKeys = ' + JSON.stringify(spec.tokenKeys) + ';',
+        '  var keys = [], token = false;',
+        '  try {',
+        '    for (var i = 0; i < localStorage.length && keys.length < 60; i++) {',
+        '      var key = localStorage.key(i);',
+        '      if (key === null) continue;',
+        '      keys.push(key);',
+        '      var value = localStorage.getItem(key) || "";',
+        '      var lower = String(key).toLowerCase();',
+        '      for (var t = 0; t < tokenKeys.length; t++) {',
+        '        if (lower.indexOf(tokenKeys[t]) >= 0 && value.length > 0) { token = true; break; }',
+        '      }',
+        '    }',
+        '  } catch (error) {}',
+        '  var path = String(location.pathname || "").toLowerCase();',
+        '  var login = false;',
+        '  for (var p = 0; p < loginPaths.length; p++) {',
+        '    if (path.indexOf(loginPaths[p]) >= 0) { login = true; break; }',
+        '  }',
+        '  return JSON.stringify({ url: location.href, path: location.pathname, login: login, token: token, keys: keys });',
+        '})()',
+      ].join('\n');
+    }
 
     /**
      * guest 内采集：单值 >64KB 跳过、总量 >512KB 截断；含可读 cookie。
      * 返回 JSON 字符串，由宿主解析并写入本机快照。
      */
-    const GUEST_COLLECT_SCRIPT = [
-      '(function () {',
-      '  var singleLimit = 65536, totalLimit = 524288;',
-      '  var entries = {}, used = 0, skipped = 0, truncated = false;',
-      '  try {',
-      '    for (var i = 0; i < localStorage.length; i++) {',
-      '      var key = localStorage.key(i);',
-      '      if (key === null) continue;',
-      '      var value = localStorage.getItem(key) || "";',
-      '      if (value.length === 0) continue;',
-      '      if (value.length > singleLimit) { skipped += 1; continue; }',
-      '      if (used + key.length + value.length > totalLimit) { truncated = true; break; }',
-      '      entries[key] = value;',
-      '      used += key.length + value.length;',
-      '    }',
-      '  } catch (error) {}',
-      '  var cookie = "";',
-      '  try { cookie = document.cookie || ""; } catch (error) {}',
-      '  var path = String(location.pathname || "").toLowerCase();',
-      '  var login = path.indexOf("sign_in") >= 0 || path.indexOf("signin") >= 0 || path.indexOf("login") >= 0;',
-      '  var keys = Object.keys(entries), token = false;',
-      '  for (var j = 0; j < keys.length; j++) {',
-      '    if (String(keys[j]).toLowerCase().indexOf("token") >= 0 && entries[keys[j]].length > 0) token = true;',
-      '  }',
-      '  return JSON.stringify({ url: location.href, login: login, token: token, keys: keys, entries: entries, cookie: cookie, skipped: skipped, truncated: truncated });',
-      '})()',
-    ].join('\n');
+    function buildCollectScript(hints) {
+      const spec = resolveHints(hints);
+      return [
+        '(function () {',
+        '  var singleLimit = 65536, totalLimit = 524288;',
+        '  var loginPaths = ' + JSON.stringify(spec.loginPaths) + ';',
+        '  var tokenKeys = ' + JSON.stringify(spec.tokenKeys) + ';',
+        '  var entries = {}, used = 0, skipped = 0, truncated = false;',
+        '  try {',
+        '    for (var i = 0; i < localStorage.length; i++) {',
+        '      var key = localStorage.key(i);',
+        '      if (key === null) continue;',
+        '      var value = localStorage.getItem(key) || "";',
+        '      if (value.length === 0) continue;',
+        '      if (value.length > singleLimit) { skipped += 1; continue; }',
+        '      if (used + key.length + value.length > totalLimit) { truncated = true; break; }',
+        '      entries[key] = value;',
+        '      used += key.length + value.length;',
+        '    }',
+        '  } catch (error) {}',
+        '  var cookie = "";',
+        '  try { cookie = document.cookie || ""; } catch (error) {}',
+        '  var path = String(location.pathname || "").toLowerCase();',
+        '  var login = false;',
+        '  for (var p = 0; p < loginPaths.length; p++) {',
+        '    if (path.indexOf(loginPaths[p]) >= 0) { login = true; break; }',
+        '  }',
+        '  var keys = Object.keys(entries), token = false;',
+        '  for (var j = 0; j < keys.length; j++) {',
+        '    var lower = String(keys[j]).toLowerCase();',
+        '    for (var t = 0; t < tokenKeys.length; t++) {',
+        '      if (lower.indexOf(tokenKeys[t]) >= 0 && entries[keys[j]].length > 0) { token = true; break; }',
+        '    }',
+        '  }',
+        '  return JSON.stringify({ url: location.href, login: login, token: token, keys: keys, entries: entries, cookie: cookie, skipped: skipped, truncated: truncated });',
+        '})()',
+      ].join('\n');
+    }
+
+    // 内置站（deepseek）的脚本由同一组构造器生成，V1 行为保持不变。
+    const GUEST_PROBE_SCRIPT = buildProbeScript(LOGIN_HINTS.deepseek);
+    const GUEST_COLLECT_SCRIPT = buildCollectScript(LOGIN_HINTS.deepseek);
 
     /** 回填脚本：写 localStorage + 可读 cookie（属性不可还原，用默认 path）。 */
     function buildInjectScript(site) {
@@ -507,49 +841,41 @@ window.__ModuleLoader__.load({
       ].join('\n');
     }
 
-    /** 站点表：V1 固定单站，结构按多站设计。 */
+    /** 站点表：首次启动或从 v1 升级时落一次迁移结果（内置站恒在）。 */
     function ensureSites() {
-      try {
-        const raw = localStorage.getItem(SITES_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.version === 1 && Array.isArray(parsed.sites)
-            && parsed.sites.some((site) => site && site.id === SITE_ID)) return;
-        }
-        localStorage.setItem(SITES_KEY, JSON.stringify({ version: 1, sites: [SITE_DEF] }));
-      } catch (error) {
-        log('warn', '[aiwa] sites table unavailable', error && error.message);
-      }
+      const table = readSites();
+      if (!table.sites.length) writeSites({ version: SITE_TABLE_VERSION, sites: [builtinSite()] });
     }
 
-    function readSnapshotSite() {
+    // ── 登录快照（按站点分槽）────────────────────────────────────────
+
+    function readSnapshotRoot() {
       try {
         const raw = localStorage.getItem(SNAPSHOT_KEY);
-        if (!raw) return null;
+        if (!raw) return { version: 1, sites: {} };
         const parsed = JSON.parse(raw);
-        const site = parsed && parsed.sites ? parsed.sites[SITE_ID] : null;
-        return site && typeof site === 'object' ? site : null;
+        if (!parsed || typeof parsed !== 'object' || !parsed.sites || typeof parsed.sites !== 'object') {
+          return { version: 1, sites: {} };
+        }
+        return { version: 1, sites: parsed.sites };
       } catch (error) {
         log('warn', '[aiwa] snapshot unreadable', error && error.message);
-        return null;
+        return { version: 1, sites: {} };
       }
     }
 
-    function writeSnapshotSite(site) {
+    function readSnapshotOf(siteId) {
+      if (!siteId) return null;
+      const site = readSnapshotRoot().sites[siteId];
+      return site && typeof site === 'object' ? site : null;
+    }
+
+    function writeSnapshotOf(siteId, site) {
+      if (!siteId) return false;
       try {
-        let root = null;
-        const raw = localStorage.getItem(SNAPSHOT_KEY);
-        if (raw) {
-          try {
-            root = JSON.parse(raw);
-          } catch (error) {
-            root = null;
-          }
-        }
-        if (!root || typeof root !== 'object') root = { version: 1, sites: {} };
-        if (!root.sites || typeof root.sites !== 'object') root.sites = {};
+        const root = readSnapshotRoot();
         root.version = 1;
-        root.sites[SITE_ID] = site;
+        root.sites[siteId] = site;
         localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(root));
         return true;
       } catch (error) {
@@ -558,13 +884,65 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function markSnapshotStale() {
-      const site = readSnapshotSite();
+    /** 只清指定站点；清空后移除整个键（与 V1 的清理口径一致）。 */
+    function clearSnapshotOf(siteId) {
+      if (!siteId) return false;
+      try {
+        const root = readSnapshotRoot();
+        delete root.sites[siteId];
+        if (Object.keys(root.sites).length === 0) localStorage.removeItem(SNAPSHOT_KEY);
+        else localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(root));
+        return true;
+      } catch (error) {
+        log('warn', '[aiwa] clear snapshot failed', error && error.message);
+        return false;
+      }
+    }
+
+    function markStaleOf(siteId) {
+      const site = readSnapshotOf(siteId);
       if (!site) return false;
       if (site.stale === true) return true;
-      const ok = writeSnapshotSite(Object.assign({}, site, { stale: true }));
+      const ok = writeSnapshotOf(siteId, Object.assign({}, site, { stale: true }));
       if (ok) log('warn', '[aiwa] snapshot marked stale; sign-in required again');
       return ok;
+    }
+
+    /** 设置页 / 管理面板用的摘要：只有计数、时间与标记，不含任何值。 */
+    function snapshotSummaryOf(siteId) {
+      const site = readSnapshotOf(siteId);
+      if (!site) return null;
+      const stored = site.localStorage && typeof site.localStorage === 'object' ? site.localStorage : {};
+      const cookie = typeof site.cookie === 'string' ? site.cookie : '';
+      let size = 0;
+      try {
+        size = JSON.stringify(site).length;
+      } catch (error) {
+        size = 0;
+      }
+      return {
+        savedAt: typeof site.savedAt === 'number' ? site.savedAt : 0,
+        url: typeof site.url === 'string' && site.url ? site.url : SITE_URL,
+        stale: site.stale === true,
+        keys: Object.keys(stored).length,
+        cookies: countCookies(cookie),
+        size,
+        skipped: typeof site.skipped === 'number' ? site.skipped : 0,
+        truncated: site.truncated === true,
+      };
+    }
+
+    /** 内置站（deepseek）的薄包装：P1 保持调用点不变，P2 再逐站替换。 */
+    function readSnapshotSite() {
+      return readSnapshotOf(SITE_ID);
+    }
+
+    function writeSnapshotSite(site) {
+      return writeSnapshotOf(SITE_ID, site);
+    }
+
+    function markSnapshotStale() {
+      return markStaleOf(SITE_ID);
     }
 
     /**
@@ -1809,7 +2187,34 @@ window.__ModuleLoader__.load({
         en,
         GUEST_PROBE_SCRIPT,
         GUEST_COLLECT_SCRIPT,
+        buildProbeScript,
+        buildCollectScript,
         buildInjectScript,
+        LOGIN_HINTS,
+        siteLoginHints,
+        SITE_TABLE_VERSION,
+        SITE_NAME_MAX,
+        SITES_LIMIT,
+        builtinSite,
+        migrateSites,
+        readSites,
+        writeSites,
+        addSite,
+        updateSite,
+        removeSite,
+        moveSite,
+        sitesForSidebar,
+        normalizeSiteUrl,
+        validateSiteName,
+        slugSiteId,
+        readSnapshotOf,
+        writeSnapshotOf,
+        clearSnapshotOf,
+        markStaleOf,
+        snapshotSummaryOf,
+        readSnapshotSite,
+        writeSnapshotSite,
+        markSnapshotStale,
         redactLog,
         formatLog,
         formatClock,
