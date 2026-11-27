@@ -224,7 +224,7 @@
 设置页「站点」卡 → [打开站点管理]  → 同一面板
 ```
 
-- 只注册**一行**到 `sidebar.panellist.actions`；点击调 `onOpen('ai-webapps:manage')`。
+- 只注册**一行**到 `sidebar.panellist.actions`；点击用 `ctx.layout.selectPanel('ai-webapps:manage')` 直接选中。**2026-11-27 实测**：宿主传给菜单行的 `onOpen(id)` 只对"可定制面板条目"（左栏里出现过的面板）生效，对不在左栏的 `main` key 是 no-op；因此管理面板不能走 `onOpen`，必须自己调 layout。
 - 管理面板**不进左栏**（`sidebar.panellist` 里没有它的注册，只有 `main` 的 key）。
 - 「更多」按钮由宿主在「有注册时」自动出现（当前已被其它插件启用，左栏可见）。
 
@@ -501,7 +501,7 @@
 | 槽 | 用途 | 注册形状 |
 |---|---|---|
 | `sidebar.panellist` | 每个启用站点一行 | `{id: 'ai-webapps:<siteId>', order: 50 + i, label: () => site.name}` + 图标组件（每站一个，闭包带状态点） |
-| `sidebar.panellist.actions` | 「更多」菜单里的一行 | `{id: 'ai-webapps:manage', order: 60, label: () => t('menuManage')}` + 行组件（用 `onOpen`、`onDismiss`） |
+| `sidebar.panellist.actions` | 「更多」菜单里的一行 | `{id: 'ai-webapps:manage', order: 60, label: () => t('menuManage')}` + 行组件（点击走 `ctx.layout.selectPanel`，`onDismiss` 关菜单；**不要依赖 `onOpen`**） |
 | `main` | 每站面板 + 管理面板 | `key: 'ai-webapps:<siteId>'` / `key: 'ai-webapps:manage'` |
 | `shell.overlay` | 单例宿主容器 | 不变（V1） |
 | `settings.section` / `settings.section.icon` | 设置页 | id 不变（`ai-webapps`），图标改通用标记 |
@@ -511,21 +511,22 @@
 - 行高 32px、图标格 16px、标签间距 6px；折叠轨道 36px。
 - `label` 是函数时每次投影重读，但**改名后仍需触发一次重渲染**（施工时用重新注册或局部状态驱动）。
 - 「更多」按钮仅在 `sidebar.panellist.actions` 有注册时出现；菜单行拿到 `entries / onOpen / onPinnedChange / onDismiss`。
+- **`onOpen(id)` 只认「可定制面板条目」**（`entries` 里的 id，即左栏出现过的面板）；对只在 `main` 注册的 key 是 no-op（2026-11-27 实测）。
 - 有该注册时，宿主会在每个面板行加 hover「取消固定」（内存态）。
 
 ---
 
 ## 16. 待验证项（施工前，真机一次即可）
 
-| # | 待验证 | 影响 |
-|---|---|---|
-| 1 | 运行时增删一个 `sidebar.panellist` 行 + 对应 `main` 面板是否干净（无残留选中态、无重复注册） | 每站一行方案的地基 |
-| 2 | 同时保活 ≥2 个 guest 的可行性与内存/帧率 | 保活默认值 |
-| 3 | `onOpen('ai-webapps:manage')` 是否接受「只在 `main` 注册、不在 `panellist` 注册」的 id；以及宿主是否有「以编程方式打开设置页」的接口 | 管理入口与空态按钮 |
-| 4 | 图标 16px 格子的右键是否被宿主拦截 | 右键菜单做不做 |
-| 5 | `useContextMenu` 槽标准 prop 的真实签名 | 若可用，可复用宿主菜单外观 |
-| 6 | DeepSeek / 千问 / Kimi 的 favicon 抓取可用率 | 图标默认体验 |
-| 7 | 千问与 Gemini 的登录态是否在快照可读范围 | 「免登录」能力标注的准确度 |
+| # | 待验证 | 影响 | 结论（2026-11-27） |
+|---|---|---|---|
+| 1 | 运行时增删一个 `sidebar.panellist` 行 + 对应 `main` 面板是否干净（无残留选中态、无重复注册） | 每站一行方案的地基 | ✅ 已验：增站/停用/启用/排序/删除都无报错；删除当前站前先回会话，行与面板干净移除；零启用时占位行出现、启用后消失 |
+| 2 | 同时保活 ≥2 个 guest 的可行性与内存/帧率 | 保活默认值 | ✅ 已验：2 站并发 ready，增量约 0.40 GB/站 |
+| 3 | `onOpen('ai-webapps:manage')` 是否接受「只在 `main` 注册、不在 `panellist` 注册」的 id；以及宿主是否有「以编程方式打开设置页」的接口 | 管理入口与空态按钮 | ✅ 已验：**不接受**（`onOpen` 只认左栏条目，no-op）；改用 `ctx.layout.selectPanel` 直达，管理面板可正常打开。设置页接口仍未提供 |
+| 4 | 图标 16px 格子的右键是否被宿主拦截 | 右键菜单做不做 | ⏳ 未验（P4 做图标菜单时一并测） |
+| 5 | `useContextMenu` 槽标准 prop 的真实签名 | 若可用，可复用宿主菜单外观 | ◐ 部分：确认槽组件确实收到 `useContextMenu`（标准 props 里）；签名未取，P4 再定 |
+| 6 | DeepSeek / 千问 / Kimi 的 favicon 抓取可用率 | 图标默认体验 | ⏳ 未验（P4 图标系统） |
+| 7 | 千问与 Gemini 的登录态是否在快照可读范围 | 「免登录」能力标注的准确度 | ⏳ 未验（需用户登录，P4） |
 
 ---
 

@@ -3,6 +3,13 @@
 > 格式：倒序，最新在最上；新条目插到本说明块紧下方。每条 ≤5 行：日期 ｜ 批次 ｜ 主题，加 2–3 条要点（完成/文件/设计变更/下一步）。
 > 会话结束协议追加，跨会话续接的唯一进度源。条数 >25 时，第 26 条及更早的整段剪切至 `process-archive.md` 顶部。
 
+## 2026-11-27 ｜ 计划05 ｜ P3 槽位与左栏完成
+- 结构：`panelIdOf(siteId)` 每站一行/一面板，`syncSites()` 收敛增删改名换序；零启用注册 `ai-webapps:setup` 占位行 + 空态面板；每站图标带四色状态点
+- 关键发现（验证 3）：宿主 `sidebar.panellist.actions` 给的 `onOpen(id)` 只认左栏条目，对 `ai-webapps:manage` 是 no-op → 管理面板改走 `ctx.layout.selectPanel`；「更多」菜单入口本身可用
+- 真机（验证 1）：增站/停用/启用/排序/删除后左栏与面板干净；删除当前站先回会话；零启用空态正确；修复「先清快照后释放会话」导致面板卸载时快照被写回的顺序问题
+- 控制器补站点变更 API：createSite/patchSite/dropSite/shiftSite/listSites/syncSites/selectConversation（P4 表单直接用）；停用/删除同时释放页面
+- 门禁：`node --test` 68 全绿；client.js 3133 行（CODING 上限 900–3600）；`__aiwaDev` 临时出口已删；用户数据已复原（仅 deepseek 站与快照）
+
 ## 2026-11-27 ｜ 计划05 ｜ P2 会话工厂完成（多实例）
 - 结构：`createHost(site)` 工厂 + `createHostManager()`（Map 会话、单例容器、逐元素显隐、几何/inert 收归管理器）；日志 `[aiwa][site:<id>]` 入缓冲带 site 字段；诊断 `{activeSite, loaded, sites[]}`
 - 保活：`keepalive.v1`（默认 all、≤4GB 默认 2）+ `decideEvictions` 淘汰；release 回收元素与 lease
