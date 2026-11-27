@@ -3,6 +3,13 @@
 > 格式：倒序，最新在最上；新条目插到本说明块紧下方。每条 ≤5 行：日期 ｜ 批次 ｜ 主题，加 2–3 条要点（完成/文件/设计变更/下一步）。
 > 会话结束协议追加，跨会话续接的唯一进度源。条数 >25 时，第 26 条及更早的整段剪切至 `process-archive.md` 顶部。
 
+## 2026-11-27 ｜ 计划05 ｜ P1 数据层完成（行为等价）
+- 代码：站点表 v2（migrate/read/write/add/update/remove/move/sitesForSidebar）+ URL/名称/id 校验；快照按站点 id 读写（旧三函数降为 deepseek 薄包装）；LOGIN_HINTS 与 buildProbeScript/buildCollectScript
+- 存储：站点表不换键（`sites.v1` 内 `version:2`），首次读取就地迁移；内置 DeepSeek 恒在、名称地址复原；无效条目丢弃计数
+- 测试：新增 sites(16)/snapshot-sites(4)/apply(2) 与 guest-scripts 追加 2 → `node --test` 65 条全绿（V1 41 无回归）；`client.js` 1905→2310 行，CODING §4 上限改 900–2600
+- 计划外补强：`apply()` 最小 ctx 桩冒烟，防数据层改坏后插件加载即崩
+- 下一步：P2 会话工厂（开工前用户执行一次带 9222 重启）；真机 7 项验证按 plans/05「验证与重启协作方式」执行
+
 ## 2026-11-27 ｜ 计划05 ｜ V2 多站点设计定稿（代码未开工）
 - 形态：左栏一站一行（`sidebar.panellist` 每站一个注册）+ 每站一个主面板；排序/启停由设置决定；产品名 **AI Site Router**
 - 关键结论：宿主面板行无 badge/菜单字段（状态点自己画在图标上，四色）、宿主右键菜单只覆盖 session/tab（整行右键做不到，关闭入口放工具栏最右）、`sidebar.panellist.actions` 可加「更多」菜单行并顺带引出内存态「取消固定」

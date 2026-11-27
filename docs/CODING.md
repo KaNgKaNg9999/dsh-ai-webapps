@@ -59,7 +59,7 @@ node tools/cdp-eval.mjs eval "1+1"
 - 所有注册（slot / listener / timer / lease / DOM 容器）必须成对释放，统一放在 `ctx.effect` 或 `apply` 内的清理函数里；插件重载不得留下孤儿 guest。
 - 文本走 `ctx.locale`（先 `zh` + `en` 两份字典），不把中文硬编码进组件；面板 id 用 `ai-webapps:<siteId>`，存储键用 `dsh-ai-webapps.<name>.v1`。
 - 日志统一前缀 `[aiwa]`；只打键名/状态/错误码，不打 token、cookie 值。
-- 单文件优先：V1 全部实现放在 `client.js` 内（约 900–2000 行；诊断面板后约 1900 行，模块化拆分等出现第二个站点再做）。
+- 单文件优先：全部实现放在 `client.js` 内（约 900–2600 行；V1 诊断面板后约 1900 行，V2 数据层后约 2300 行）。模块化拆分仍待确认宿主是否支持相对导入（`exports["./client"]` 只有单入口，见 `plans/05` D12）；拆分前以「纯函数集中放、按区块注释分段」维持可读性。
 
 ### 4.1 文案术语（中英对照）
 
