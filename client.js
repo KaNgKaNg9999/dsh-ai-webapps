@@ -54,8 +54,10 @@ window.__ModuleLoader__.load({
     function createLogRing(limit) {
       const items = [];
       return {
-        push(level, scope, text) {
-          items.push({ ts: Date.now(), level, scope, text: redactLog(text) });
+        push(level, scope, text, site) {
+          const entry = { ts: Date.now(), level, scope, text: redactLog(text) };
+          if (site) entry.site = site;
+          items.push(entry);
           if (items.length > limit) items.splice(0, items.length - limit);
         },
         list(count) {
@@ -96,6 +98,18 @@ window.__ModuleLoader__.load({
       return text + ' ' + args.slice(index).map(stringifyLogArg).join(' ');
     }
 
+    /** 写 console 并返回归一后的级别；console 不可用时只留缓冲。 */
+    function writeConsole(level, text) {
+      const method = level === 'warn' ? 'warn' : level === 'error' ? 'error' : 'log';
+      try {
+        const write = console[method];
+        if (typeof write === 'function') write.call(console, text);
+      } catch (error) {
+        /* console 不可用时只留缓冲 */
+      }
+      return method;
+    }
+
     /**
      * 插件内唯一日志入口：同时写 console 与环形缓冲。
      * 传入的文案已带 `[aiwa]` 前缀时不再重复添加；`[aiwa][guest]` 记为 guest 来源。
@@ -104,14 +118,19 @@ window.__ModuleLoader__.load({
       let text = formatLog(fmt, args);
       if (text.indexOf('[aiwa]') !== 0) text = '[aiwa] ' + text;
       const scope = text.indexOf('[aiwa][guest]') === 0 ? 'guest' : 'host';
-      const method = level === 'warn' ? 'warn' : level === 'error' ? 'error' : 'log';
-      try {
-        const write = console[method];
-        if (typeof write === 'function') write.call(console, text);
-      } catch (error) {
-        /* console 不可用时只留缓冲 */
-      }
-      logRing.push(method, scope, text);
+      logRing.push(writeConsole(level, text), scope, text);
+    }
+
+    /**
+     * 带站点标记的日志：`[aiwa][site:<id>] …`，多站诊断据此区分来源。
+     * scope 先按原始文案判定，再插入站点标记，避免破坏 `[aiwa][guest]` 前缀判定。
+     */
+    function logAt(siteId, level, fmt, ...args) {
+      let text = formatLog(fmt, args);
+      if (text.indexOf('[aiwa]') !== 0) text = '[aiwa] ' + text;
+      const scope = text.indexOf('[aiwa][guest]') === 0 ? 'guest' : 'host';
+      const tagged = '[aiwa][site:' + String(siteId) + ']' + text.slice('[aiwa]'.length);
+      logRing.push(writeConsole(level, tagged), scope, tagged, String(siteId));
     }
 
     function formatClock(ts) {
@@ -401,6 +420,40 @@ window.__ModuleLoader__.load({
         .sites.filter((site) => site.enabled !== false)
         .slice()
         .sort((left, right) => left.order - right.order);
+    }
+
+    // ── 页面保活策略 ─────────────────────────────────────────────────
+    // 默认全部保活；设置项（P4 落地 UI）可取 all / 2 / 1；内存 ≤4GB 的机器默认降为 2。
+    const KEEPALIVE_KEY = 'dsh-ai-webapps.keepalive.v1';
+
+    /** 返回保活上限；0 表示不限制。 */
+    function readKeepAliveLimit() {
+      let stored = '';
+      try {
+        stored = localStorage.getItem(KEEPALIVE_KEY) || '';
+      } catch (error) {
+        stored = '';
+      }
+      if (stored === 'all') return 0;
+      if (stored === '1' || stored === '2' || stored === '4') return Number(stored);
+      let memory = 0;
+      try {
+        memory = Number(globalThis.navigator && globalThis.navigator.deviceMemory) || 0;
+      } catch (error) {
+        memory = 0;
+      }
+      return memory > 0 && memory <= 4 ? 2 : 0;
+    }
+
+    /**
+     * 按最近激活顺序（旧→新）决定要释放哪些非当前会话；activeId 永不被释放。
+     * limit 为 0/缺省表示不限制，返回空数组。
+     */
+    function decideEvictions(order, activeId, limit) {
+      if (!limit || limit <= 0) return [];
+      const list = Array.isArray(order) ? order : [];
+      const keep = new Set(list.slice(-limit));
+      return list.filter((id) => id !== activeId && !keep.has(id));
     }
 
     /** 回填校验判定：有 token 且不在登录路径才算恢复成功。 */
@@ -946,20 +999,27 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 宿主控制器：持有一个 lease 与一个 webview，永不 reparent。
-     * 对外只有显隐、几何、刷新、打开外部和状态订阅；任何失败都不抛给 React。
+     * 会话控制器：一个站点 = 一个 lease + 一个 webview，永不 reparent。
+     * 几何、容器显隐与 inert 暂停由会话管理器统一驱动（多站共用同一个 overlay 容器），
+     * 这里只负责本站的状态机：加载、回填、采集、崩溃重建。
      */
-    function createHost() {
+    function createHost(options) {
+      const site = options && options.site ? options.site : builtinSite();
+      const siteId = String(site.id);
+      const siteUrl = String(site.url);
+      const hints = siteLoginHints(site);
+      const probeScript = buildProbeScript(hints);
+      const collectScript = buildCollectScript(hints);
+      const onChange = options && typeof options.onChange === 'function' ? options.onChange : null;
       const listeners = new Set();
       const bridgeInfo = readBridge();
-      ensureSites();
       let state = {
         phase: bridgeInfo.ready ? 'idle' : 'unavailable',
         error: null,
         title: '',
         notice: null,
         restoring: false,
-        hasSnapshot: !!readSnapshotSite(),
+        hasSnapshot: !!readSnapshotOf(siteId),
         stopped: false,
       };
       let container = null;
@@ -968,16 +1028,15 @@ window.__ModuleLoader__.load({
       let partition = null;
       let unsubscribeOpen = null;
       let listenerCleanup = [];
-      let placeholder = null;
-      let rectObserver = null;
-      let inertObserver = null;
       let restartTimer = null;
-      let active = false;
+      let stageRect = null;
+      let visible = false;
       let suspended = false;
       let starting = false;
       let crashes = 0;
       let disposed = false;
       let shownOnce = false;
+      let shownNow = false;
       let loadFinished = false;
       let collectTimer = null;
       let pollTimer = null;
@@ -986,6 +1045,15 @@ window.__ModuleLoader__.load({
       // none → 本 guest 未回填；injecting/injected → 已注入待校验；validated → 已在用；invalid → 快照失效
       let backfill = 'none';
       document.addEventListener('visibilitychange', onDocumentVisibility);
+
+      function logSite(level, fmt, ...args) {
+        logAt(siteId, level, fmt, ...args);
+      }
+
+      /** 当前会话是否"在屏且被选中"：只有这种状态才允许新建 guest 或崩溃重建。 */
+      function isActive() {
+        return !!stageRect && visible;
+      }
 
       function emit(patch) {
         state = Object.assign({}, state, patch);
@@ -998,6 +1066,13 @@ window.__ModuleLoader__.load({
         }
         // 阶段变化会改变显隐（starting→loading→ready），几何必须跟着状态走。
         applyGeometry();
+        if (onChange) {
+          try {
+            onChange();
+          } catch (error) {
+            log('warn', '[aiwa] host change hook failed', error && error.message);
+          }
+        }
       }
 
       function subscribe(listener) {
@@ -1013,7 +1088,7 @@ window.__ModuleLoader__.load({
 
       /** 诊断摘要：只有状态、主机名、计数与键名数量，不含任何值。 */
       function diagnostics() {
-        const snapshot = readSnapshotSite();
+        const snapshot = readSnapshotOf(siteId);
         const stored = snapshot && snapshot.localStorage && typeof snapshot.localStorage === 'object'
           ? snapshot.localStorage : {};
         let host = '';
@@ -1030,6 +1105,8 @@ window.__ModuleLoader__.load({
           }
         }
         return {
+          site: siteId,
+          name: site.name,
           phase: state.phase,
           notice: state.notice,
           stopped: state.stopped === true,
@@ -1063,7 +1140,7 @@ window.__ModuleLoader__.load({
           if (typeof raw !== 'string') return null;
           return JSON.parse(raw);
         } catch (error) {
-          log('warn', '[aiwa] guest script failed', error && error.message);
+          logSite('warn', '[aiwa] guest script failed', error && error.message);
           return null;
         }
       }
@@ -1093,43 +1170,42 @@ window.__ModuleLoader__.load({
         const element = webview;
         collecting = true;
         try {
-          const data = await runInGuest(GUEST_COLLECT_SCRIPT);
+          const data = await runInGuest(collectScript);
           if (!data || webview !== element) return null;
           if (data.login) {
-            log('log', '[aiwa] snapshot skipped; guest is on the sign-in path');
+            logSite('log', '[aiwa] snapshot skipped; guest is on the sign-in path');
             return null;
           }
-          const existing = readSnapshotSite();
+          const existing = readSnapshotOf(siteId);
           if (!data.token && existing) {
-            log('log', '[aiwa] snapshot skipped; no token key in the guest');
+            logSite('log', '[aiwa] snapshot skipped; no token key in the guest');
             return null;
           }
           if (!data.token && (!data.keys || data.keys.length === 0)) return null;
-          const site = {
+          const record = {
             savedAt: Date.now(),
-            url: data.url || SITE_URL,
+            url: data.url || siteUrl,
             stale: false,
             truncated: !!data.truncated,
             skipped: data.skipped || 0,
             cookie: data.cookie || '',
             localStorage: data.entries || {},
           };
-          if (!writeSnapshotSite(site)) return null;
-          log('log', '[aiwa] snapshot saved; keys=%s cookie=%d truncated=%s skipped=%d',
-            Object.keys(site.localStorage).join(','), site.cookie.length, site.truncated, site.skipped);
+          if (!writeSnapshotOf(siteId, record)) return null;
+          logSite('log', '[aiwa] snapshot saved; keys=%s cookie=%d truncated=%s skipped=%d',
+            Object.keys(record.localStorage).join(','), record.cookie.length, record.truncated, record.skipped);
           if (state.notice || !state.hasSnapshot) emit({ notice: null, hasSnapshot: true });
-          return site;
+          return record;
         } finally {
           collecting = false;
         }
       }
 
       function clearSnapshot() {
-        try {
-          localStorage.removeItem(SNAPSHOT_KEY);
-          log('log', '[aiwa] snapshot cleared');
-        } catch (error) {
-          log('warn', '[aiwa] clear snapshot failed', error && error.message);
+        if (clearSnapshotOf(siteId)) {
+          logSite('log', '[aiwa] snapshot cleared');
+        } else {
+          logSite('warn', '[aiwa] clear snapshot failed');
         }
         emit({ hasSnapshot: false, notice: null });
       }
@@ -1161,25 +1237,25 @@ window.__ModuleLoader__.load({
       async function validateBackfill() {
         if (backfill !== 'injected' || !webview) return;
         const element = webview;
-        let probe = await runInGuest(GUEST_PROBE_SCRIPT);
+        let probe = await runInGuest(probeScript);
         if (!probe || webview !== element) return;
         if (needsProbeRetry(probe)) {
           await new Promise((resolve) => setTimeout(resolve, 1000));
           if (webview !== element) return;
-          probe = await runInGuest(GUEST_PROBE_SCRIPT);
+          probe = await runInGuest(probeScript);
           if (!probe || webview !== element) return;
         }
         if (probeVerdict(probe) === 'stale') {
           backfill = 'invalid';
-          markSnapshotStale();
+          markStaleOf(siteId);
           emit({ notice: 'loginStale', restoring: false });
-          log('warn', '[aiwa] backfill did not restore the sign-in (%s); snapshot marked stale',
+          logSite('warn', '[aiwa] backfill did not restore the sign-in (%s); snapshot marked stale',
             probe.token ? 'still on ' + (probe.path || 'the sign-in path') : 'token key missing');
           finishBackfill();
           return;
         }
         backfill = 'validated';
-        log('log', '[aiwa] backfill restored sign-in; keys=%s', (probe.keys || []).join(','));
+        logSite('log', '[aiwa] backfill restored sign-in; keys=%s', (probe.keys || []).join(','));
         finishBackfill();
         void collectSnapshot();
       }
@@ -1191,7 +1267,7 @@ window.__ModuleLoader__.load({
       async function maybeBackfill() {
         if (backfill !== 'none' || !webview) return;
         const element = webview;
-        const snapshot = readSnapshotSite();
+        const snapshot = readSnapshotOf(siteId);
         if (!snapshot) return;
         if (snapshot.stale === true) {
           backfill = 'invalid';
@@ -1201,7 +1277,7 @@ window.__ModuleLoader__.load({
         }
         backfill = 'probing';
         emit({ restoring: true });
-        const probe = await runInGuest(GUEST_PROBE_SCRIPT);
+        const probe = await runInGuest(probeScript);
         if (!probe || webview !== element) {
           backfill = 'failed';
           finishBackfill();
@@ -1209,7 +1285,7 @@ window.__ModuleLoader__.load({
         }
         if (!probe.login && probe.token) {
           backfill = 'validated';
-          log('log', '[aiwa] sign-in already present; skip backfill');
+          logSite('log', '[aiwa] sign-in already present; skip backfill');
           finishBackfill();
           return;
         }
@@ -1217,31 +1293,31 @@ window.__ModuleLoader__.load({
         const result = await runInGuest(buildInjectScript(snapshot));
         if (!result) {
           backfill = 'failed';
-          log('warn', '[aiwa] snapshot injection failed; keeping the guest as-is');
+          logSite('warn', '[aiwa] snapshot injection failed; keeping the guest as-is');
           finishBackfill();
           return;
         }
         if (webview !== element) return;
         if (result.ok !== true) {
           backfill = 'failed';
-          log('warn', '[aiwa] snapshot injection failed (%s); keeping the guest as-is',
+          logSite('warn', '[aiwa] snapshot injection failed (%s); keeping the guest as-is',
             result && result.error ? result.error : 'unknown');
           finishBackfill();
           return;
         }
         backfill = 'injected';
-        log('log', '[aiwa] snapshot injected; localStorage=%d cookie=%d', result.written, result.cookies);
+        logSite('log', '[aiwa] snapshot injected; localStorage=%d cookie=%d', result.written, result.cookies);
         if (webview !== element) return;
         try {
-          const loading = webview.loadURL(SITE_URL);
+          const loading = webview.loadURL(siteUrl);
           if (loading && typeof loading.catch === 'function') {
             loading.catch((error) => {
               if (isAbortedNavigation(error)) return;
-              log('warn', '[aiwa] post-inject navigation failed', error && error.message);
+              logSite('warn', '[aiwa] post-inject navigation failed', error && error.message);
             });
           }
         } catch (error) {
-          log('warn', '[aiwa] post-inject navigation failed', error && error.message);
+          logSite('warn', '[aiwa] post-inject navigation failed', error && error.message);
         }
       }
 
@@ -1249,35 +1325,25 @@ window.__ModuleLoader__.load({
         if (document.visibilityState === 'hidden') void collectSnapshot();
       }
 
-      function placeholderRect() {
-        if (!placeholder || !placeholder.isConnected) return null;
-        const rect = placeholder.getBoundingClientRect();
-        if (!(rect.width >= 1) || !(rect.height >= 1)) return null;
-        return rect;
-      }
-
       /**
-       * 同步容器几何与显隐。pointer-events 必须内联：`.overlayLayer > *` 把它设成 auto，
-       * 隐藏时若只改 visibility 仍会挡住会话。
+       * 只负责本站 webview 的显隐：容器几何与容器显隐归会话管理器。
+       * pointer-events 必须内联（`.overlayLayer > *` 会把它设成 auto）。
        */
       function applyGeometry() {
-        if (!container) return;
-        const rect = placeholderRect();
-        if (rect) {
-          container.style.left = rect.left + 'px';
-          container.style.top = rect.top + 'px';
-          container.style.width = rect.width + 'px';
-          container.style.height = rect.height + 'px';
+        const element = webview;
+        const ready = state.phase === 'ready' || (shownOnce && state.phase === 'loading');
+        const show = !!element && !!stageRect && visible && !suspended && ready;
+        if (show) shownOnce = true;
+        shownNow = show;
+        if (element) {
+          try {
+            element.style.visibility = show ? 'visible' : 'hidden';
+            element.style.opacity = show ? '1' : '0';
+            element.style.pointerEvents = show ? 'auto' : 'none';
+          } catch (error) {
+            // 元素已销毁时忽略。
+          }
         }
-        // 回填落定前不显示 guest：否则会先看到未登录页再闪到聊天页。
-        // 首次显示后，站内整页导航允许保持可见（React 卡片会被 guest 盖住）。
-        const visible = !!rect && active && !suspended && webview !== null
-          && (state.phase === 'ready' || (shownOnce && state.phase === 'loading'));
-        if (visible) shownOnce = true;
-        container.style.visibility = visible ? 'visible' : 'hidden';
-        container.style.opacity = visible ? '1' : '0';
-        container.style.pointerEvents = visible ? 'auto' : 'none';
-        container.style.transform = visible ? 'none' : HIDDEN_TRANSFORM;
         maybeStart();
       }
 
@@ -1287,9 +1353,9 @@ window.__ModuleLoader__.load({
           starting,
           webview,
           phase: state.phase,
-          active,
+          active: isActive(),
           suspended,
-          hasRect: !!placeholderRect(),
+          hasRect: !!stageRect,
           bridgeReady: bridgeInfo.ready,
           crashes,
           max: MAX_CRASH_RESTARTS,
@@ -1316,20 +1382,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      function checkInert() {
-        if (!container) return;
-        // 只有 container 自身处于 inert 子树（例如设置弹窗把 #root 置 inert）才暂停；
-        // 文档里其它隐藏元素带 inert 不应误伤。
-        let blocked = false;
-        for (let node = container; node; node = node.parentElement) {
-          if (node.hasAttribute('inert')) {
-            blocked = true;
-            break;
-          }
-        }
-        setSuspended(blocked);
-      }
-
       function setSuspended(next) {
         if (suspended === next) return;
         suspended = next;
@@ -1337,11 +1389,23 @@ window.__ModuleLoader__.load({
         applyGeometry();
       }
 
-      function installInertObserver() {
-        if (inertObserver || !container) return;
-        inertObserver = new MutationObserver(checkInert);
-        inertObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['inert'], subtree: true });
-        checkInert();
+      function isVisibleNow() {
+        return shownNow;
+      }
+
+      /** 几何由管理器推来（占位 div 的 rect，或 null 表示面板已卸载）。 */
+      function setStageRect(rect) {
+        stageRect = rect || null;
+        applyGeometry();
+      }
+
+      /** 是否是当前显示的那个站点；背景会话保持存活但不可见。 */
+      function setVisible(next) {
+        const value = next === true;
+        if (visible === value) return;
+        visible = value;
+        if (!visible) blurGuest();
+        applyGeometry();
       }
 
       function createGuest(reservation) {
@@ -1361,7 +1425,7 @@ window.__ModuleLoader__.load({
         const level = event.level;
         const kind = level === 3 || level === 'error' ? 'error'
           : level === 2 || level === 'warning' ? 'warn' : 'log';
-        log(kind, '[aiwa][guest] %s', message);
+        logSite(kind, '[aiwa][guest] %s', message);
       }
 
       function wireGuest(element) {
@@ -1398,13 +1462,13 @@ window.__ModuleLoader__.load({
         function loadSite() {
           if (webview !== element) return;
           loadAttempts += 1;
-          log('log', '[aiwa] guest load attempt %d: %s', loadAttempts, SITE_URL);
-          const loading = element.loadURL(SITE_URL);
+          logSite('log', '[aiwa] guest load attempt %d: %s', loadAttempts, siteUrl);
+          const loading = element.loadURL(siteUrl);
           if (!loading || typeof loading.catch !== 'function') return;
           loading.catch((error) => {
             if (webview !== element) return;
             if (isAbortedNavigation(error)) {
-              log('warn', '[aiwa] guest load aborted (redirect or superseded); waiting for navigation events');
+              logSite('warn', '[aiwa] guest load aborted (redirect or superseded); waiting for navigation events');
               if (loadAttempts < 2) {
                 loadTimer = setTimeout(() => {
                   loadTimer = null;
@@ -1427,7 +1491,7 @@ window.__ModuleLoader__.load({
           }
           siteLoadStarted = true;
           emit({ phase: 'loading', error: null });
-          log('log', '[aiwa] guest dom-ready; loading %s', SITE_URL);
+          logSite('log', '[aiwa] guest dom-ready; loading %s', siteUrl);
           // 让主进程先完成 dom-ready 的 lease 认领，再发目标导航，避免引导文档归属校验被打断。
           if (loadTimer) clearTimeout(loadTimer);
           loadTimer = setTimeout(() => {
@@ -1500,7 +1564,7 @@ window.__ModuleLoader__.load({
         try {
           await bridgeInfo.bridge.release(id);
         } catch (error) {
-          log('warn', '[aiwa] guest release failed', error && error.message);
+          logSite('warn', '[aiwa] guest release failed', error && error.message);
         }
       }
 
@@ -1520,6 +1584,7 @@ window.__ModuleLoader__.load({
         backfill = 'none';
         collecting = false;
         shownOnce = false;
+        shownNow = false;
         loadFinished = false;
         if (restartTimer) {
           clearTimeout(restartTimer);
@@ -1557,19 +1622,25 @@ window.__ModuleLoader__.load({
       }
 
       function fail(message) {
-        log('warn', '[aiwa] guest failed: %s', message);
+        logSite('warn', '[aiwa] guest failed: %s', message);
         emit({ phase: 'failed', error: message || null });
         void teardown();
       }
 
       function crash(reason) {
-        log('warn', '[aiwa] guest gone: %s', reason);
+        logSite('warn', '[aiwa] guest gone: %s', reason);
         crashes += 1;
         emit({ phase: 'crashed', error: reason });
         void teardown().then(() => {
-          const decision = decideCrashRestart({ disposed, active, suspended, crashes, max: MAX_CRASH_RESTARTS });
+          const decision = decideCrashRestart({
+            disposed,
+            active: isActive(),
+            suspended,
+            crashes,
+            max: MAX_CRASH_RESTARTS,
+          });
           if (decision === 'stop') {
-            log('warn', '[aiwa] guest crash limit reached; waiting for a manual refresh');
+            logSite('warn', '[aiwa] guest crash limit reached; waiting for a manual refresh');
             emit({ stopped: true });
             return;
           }
@@ -1603,10 +1674,10 @@ window.__ModuleLoader__.load({
           wireGuest(element);
           container.appendChild(element);
           unsubscribeOpen = bridgeInfo.bridge.onOpenRequested(lease, (url) => openExternal(url));
-          log('log', '[aiwa] guest attached; lease=%s partition=%s', lease, partition);
+          logSite('log', '[aiwa] guest attached; lease=%s partition=%s', lease, partition);
           applyGeometry();
         } catch (error) {
-          log('warn', '[aiwa] guest attach failed', error && error.message);
+          logSite('warn', '[aiwa] guest attach failed', error && error.message);
           emit({ phase: 'failed', error: (error && error.message) || 'attach failed' });
           await teardown();
         } finally {
@@ -1617,17 +1688,17 @@ window.__ModuleLoader__.load({
       function reload() {
         if (disposed) return;
         if (starting) {
-          log('log', '[aiwa] reload ignored while the guest is starting');
+          logSite('log', '[aiwa] reload ignored while the guest is starting');
           return;
         }
         crashes = 0;
         if (webview) {
           try {
             webview.reload();
-            log('log', '[aiwa] guest reload requested');
+            logSite('log', '[aiwa] guest reload requested');
             return;
           } catch (error) {
-            log('warn', '[aiwa] guest reload failed', error && error.message);
+            logSite('warn', '[aiwa] guest reload failed', error && error.message);
           }
         }
         emit({ phase: 'idle', error: null, stopped: false });
@@ -1635,61 +1706,372 @@ window.__ModuleLoader__.load({
       }
 
       function openExternal(url) {
-        let target = SITE_URL;
+        let target = siteUrl;
         try {
           const parsed = new URL(String(url));
           if (parsed.protocol === 'http:' || parsed.protocol === 'https:') target = parsed.href;
         } catch (error) {
-          target = SITE_URL;
+          target = siteUrl;
         }
         try {
-          log('log', '[aiwa] open in system browser: %s', target);
+          logSite('log', '[aiwa] open in system browser: %s', target);
           // 主进程的主窗口 setWindowOpenHandler 会把 http(s) 交给系统浏览器并 deny 新窗口。
           window.open(target, '_blank', 'noopener,noreferrer');
         } catch (error) {
-          log('warn', '[aiwa] open in system browser failed', error && error.message);
+          logSite('warn', '[aiwa] open in system browser failed', error && error.message);
         }
       }
 
-      function observePlaceholder(element) {
-        placeholder = element;
-        active = true;
-        if (!rectObserver) rectObserver = new ResizeObserver(() => applyGeometry());
-        rectObserver.observe(element);
-        window.addEventListener('resize', applyGeometry);
-        window.addEventListener('scroll', applyGeometry, true);
-        applyGeometry();
-        return () => {
-          active = false;
-          if (rectObserver) rectObserver.disconnect();
-          window.removeEventListener('resize', applyGeometry);
-          window.removeEventListener('scroll', applyGeometry, true);
-          if (placeholder === element) placeholder = null;
-          blurGuest();
-          // 面板切走：把当前登录态落一次快照（切面板不应丢登录）。
-          void collectSnapshot();
-          applyGeometry();
-        };
-      }
-
+      /** 容器由管理器持有；这里只记录并开始几何同步，不做 reparent。 */
       function attachContainer(element) {
         container = element;
-        installInertObserver();
+        if (webview && !webview.parentElement) {
+          try {
+            container.appendChild(webview);
+          } catch (error) {
+            // 容器暂不可用时忽略，后续状态变化会重试。
+          }
+        }
         applyGeometry();
       }
 
       function detachContainer(element) {
         if (container !== element) return;
-        // 容器卸载只断开几何来源；真正的 lease 释放在 apply 的 guest lifetime effect 里。
+        // 容器卸载只断开引用；真正的 lease 释放在管理器 dispose 或 release 里。
         container = null;
       }
 
       function dispose() {
         if (disposed) return;
         disposed = true;
-        active = false;
         listeners.clear();
         document.removeEventListener('visibilitychange', onDocumentVisibility);
+        // 不能先清 webview：teardown 需要靠它移除元素并释放 lease。
+        void teardown();
+        container = null;
+        stageRect = null;
+        visible = false;
+        shownNow = false;
+      }
+
+      return {
+        siteId,
+        attachContainer,
+        detachContainer,
+        setStageRect,
+        setVisible,
+        setSuspended,
+        isVisibleNow,
+        blur: blurGuest,
+        subscribe,
+        getState,
+        diagnostics,
+        logEntries,
+        clearLogs,
+        collectSnapshot,
+        clearSnapshot,
+        reload,
+        openExternal,
+        dispose,
+        bridgeInfo,
+      };
+    }
+
+    /**
+     * 会话管理器：一个 overlay 容器托管 N 个站点会话。
+     * - 容器单例、永不 reparent；每站一个 webview，只有"当前站"可见。
+     * - 保活：已创建的会话切走不销毁；release() 显式释放；崩溃只影响本站。
+     * - 对 UI 暴露与 V1 单宿主同形的方法，避免面板/设置页改代码。
+     */
+    function createHostManager() {
+      const sessions = new Map();
+      const listeners = new Set();
+      const recent = [];
+      const bridgeInfo = readBridge();
+      ensureSites();
+      let container = null;
+      let stage = null;
+      let stageRect = null;
+      let rectObserver = null;
+      let inertObserver = null;
+      let suspended = false;
+      let activeSiteId = SITE_ID;
+      let disposed = false;
+
+      function broadcast() {
+        for (const listener of [...listeners]) {
+          try {
+            listener();
+          } catch (error) {
+            log('warn', '[aiwa] session listener failed', error && error.message);
+          }
+        }
+      }
+
+      /** 容器几何跟随占位 div；显隐 = 是否有任一站点正在显示。 */
+      function syncContainer() {
+        if (!container) return;
+        if (stageRect) {
+          container.style.left = stageRect.left + 'px';
+          container.style.top = stageRect.top + 'px';
+          container.style.width = stageRect.width + 'px';
+          container.style.height = stageRect.height + 'px';
+        }
+        let visible = false;
+        for (const session of sessions.values()) {
+          if (session.isVisibleNow()) {
+            visible = true;
+            break;
+          }
+        }
+        container.style.visibility = visible ? 'visible' : 'hidden';
+        container.style.opacity = visible ? '1' : '0';
+        container.style.pointerEvents = visible ? 'auto' : 'none';
+        container.style.transform = visible ? 'none' : HIDDEN_TRANSFORM;
+      }
+
+      function measure() {
+        if (!stage || !stage.isConnected) {
+          stageRect = null;
+          return;
+        }
+        const rect = stage.getBoundingClientRect();
+        stageRect = rect.width >= 1 && rect.height >= 1
+          ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+          : null;
+      }
+
+      function pushGeometry() {
+        measure();
+        for (const session of sessions.values()) session.setStageRect(stageRect);
+        syncContainer();
+      }
+
+      function findSite(siteId) {
+        return readSites().sites.find((site) => site.id === siteId) || null;
+      }
+
+      function ensureSession(site) {
+        const existing = sessions.get(site.id);
+        if (existing) return existing;
+        const session = createHost({
+          site,
+          onChange: () => {
+            syncContainer();
+            broadcast();
+          },
+        });
+        if (container) session.attachContainer(container);
+        session.setSuspended(suspended);
+        session.setStageRect(stageRect);
+        session.setVisible(site.id === activeSiteId);
+        sessions.set(site.id, session);
+        return session;
+      }
+
+      /** 直接激活一个站点定义（P3 的每站面板与验证钩子都走这条路径）。 */
+      function activateSite(site) {
+        if (disposed) return null;
+        if (!site || !site.id || !site.url) return null;
+        activeSiteId = String(site.id);
+        const index = recent.indexOf(activeSiteId);
+        if (index >= 0) recent.splice(index, 1);
+        recent.push(activeSiteId);
+        const session = ensureSession(site);
+        for (const [id, other] of sessions) other.setVisible(id === activeSiteId);
+        // 保活上限（默认不限）：超出时释放最久未用的非当前会话。
+        for (const id of decideEvictions(recent.slice(), activeSiteId, readKeepAliveLimit())) {
+          log('[aiwa] keep-alive limit reached; releasing %s', id);
+          release(id);
+        }
+        syncContainer();
+        broadcast();
+        return session;
+      }
+
+      /** 切到某个站点：懒创建会话，其余会话保留但隐藏。 */
+      function activate(siteId) {
+        if (disposed) return null;
+        const site = findSite(siteId);
+        if (!site) {
+          log('warn', '[aiwa] activate unknown site: %s', siteId);
+          return null;
+        }
+        return activateSite(site);
+      }
+
+      /** 释放一个站点的页面（登录快照保留）；不存在时返回 false。 */
+      function release(siteId) {
+        const session = sessions.get(siteId);
+        if (!session) return false;
+        sessions.delete(siteId);
+        const index = recent.indexOf(siteId);
+        if (index >= 0) recent.splice(index, 1);
+        session.dispose();
+        syncContainer();
+        broadcast();
+        return true;
+      }
+
+      function releaseAll() {
+        for (const id of [...sessions.keys()]) release(id);
+      }
+
+      function activeSite() {
+        return activeSiteId;
+      }
+
+      function attachContainer(element) {
+        container = element;
+        for (const session of sessions.values()) session.attachContainer(element);
+        installInertObserver();
+        pushGeometry();
+      }
+
+      function detachContainer(element) {
+        if (container !== element) return;
+        container = null;
+        for (const session of sessions.values()) session.detachContainer(element);
+        if (inertObserver) {
+          inertObserver.disconnect();
+          inertObserver = null;
+        }
+      }
+
+      /** 只有容器自身处在 inert 子树（设置弹窗打开）时暂停，避免误伤。 */
+      function checkInert() {
+        if (!container) return;
+        let blocked = false;
+        for (let node = container; node; node = node.parentElement) {
+          if (node.hasAttribute('inert')) {
+            blocked = true;
+            break;
+          }
+        }
+        if (suspended === blocked) return;
+        suspended = blocked;
+        for (const session of sessions.values()) session.setSuspended(blocked);
+        syncContainer();
+      }
+
+      function installInertObserver() {
+        if (inertObserver || !container) return;
+        inertObserver = new MutationObserver(checkInert);
+        inertObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['inert'], subtree: true });
+        checkInert();
+      }
+
+      function observePlaceholder(element) {
+        stage = element;
+        if (!rectObserver) rectObserver = new ResizeObserver(() => pushGeometry());
+        rectObserver.observe(element);
+        window.addEventListener('resize', pushGeometry);
+        window.addEventListener('scroll', pushGeometry, true);
+        pushGeometry();
+        activate(activeSiteId);
+        return () => {
+          stage = null;
+          if (rectObserver) rectObserver.disconnect();
+          window.removeEventListener('resize', pushGeometry);
+          window.removeEventListener('scroll', pushGeometry, true);
+          pushGeometry();
+          // 面板切走：各会话把登录态落一次快照（切面板不应丢登录）。
+          for (const session of sessions.values()) {
+            session.blur();
+            void session.collectSnapshot();
+          }
+        };
+      }
+
+      function subscribe(listener) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      }
+
+      function getState() {
+        const session = sessions.get(activeSiteId);
+        if (session) return session.getState();
+        const snapshot = readSnapshotOf(activeSiteId);
+        return {
+          phase: bridgeInfo.ready ? 'idle' : 'unavailable',
+          error: null,
+          title: '',
+          notice: null,
+          restoring: false,
+          hasSnapshot: !!snapshot,
+          stopped: false,
+        };
+      }
+
+      /** 多站诊断：当前站摘要 + 每个已创建会话一行。 */
+      function diagnostics() {
+        const session = sessions.get(activeSiteId);
+        const snapshot = readSnapshotOf(activeSiteId);
+        const base = session ? session.diagnostics() : {
+          site: activeSiteId,
+          name: '',
+          phase: bridgeInfo.ready ? 'idle' : 'unavailable',
+          notice: null,
+          stopped: false,
+          crashes: 0,
+          suspended: suspended === true,
+          lease: '',
+          host: '',
+          backfill: 'none',
+          hasSnapshot: !!snapshot,
+          stale: !!(snapshot && snapshot.stale === true),
+          keys: 0,
+          savedAt: snapshot && typeof snapshot.savedAt === 'number' ? snapshot.savedAt : 0,
+          bridge: bridgeInfo.status,
+        };
+        const sites = [];
+        for (const item of sessions.values()) sites.push(item.diagnostics());
+        return Object.assign({}, base, {
+          activeSite: activeSiteId,
+          loaded: sessions.size,
+          sites,
+        });
+      }
+
+      function logEntries(count) {
+        return logRing.list(count);
+      }
+
+      function clearLogs() {
+        logRing.clear();
+      }
+
+      function collectSnapshot() {
+        const session = sessions.get(activeSiteId);
+        return session ? session.collectSnapshot() : Promise.resolve(null);
+      }
+
+      function clearSnapshot() {
+        const session = sessions.get(activeSiteId);
+        if (session) {
+          session.clearSnapshot();
+          return;
+        }
+        if (clearSnapshotOf(activeSiteId)) log('[aiwa] snapshot cleared; site=%s', activeSiteId);
+        broadcast();
+      }
+
+      function reload() {
+        const session = sessions.get(activeSiteId);
+        if (session) session.reload();
+      }
+
+      function openExternal(url) {
+        const session = sessions.get(activeSiteId);
+        if (session) session.openExternal(url);
+      }
+
+      function dispose() {
+        if (disposed) return;
+        disposed = true;
+        listeners.clear();
         if (rectObserver) {
           rectObserver.disconnect();
           rectObserver = null;
@@ -1698,13 +2080,14 @@ window.__ModuleLoader__.load({
           inertObserver.disconnect();
           inertObserver = null;
         }
-        window.removeEventListener('resize', applyGeometry);
-        window.removeEventListener('scroll', applyGeometry, true);
-        placeholder = null;
-        void teardown();
+        window.removeEventListener('resize', pushGeometry);
+        window.removeEventListener('scroll', pushGeometry, true);
+        for (const session of sessions.values()) session.dispose();
+        sessions.clear();
         container = null;
+        stage = null;
+        stageRect = null;
       }
-
 
       return {
         attachContainer,
@@ -1719,6 +2102,11 @@ window.__ModuleLoader__.load({
         clearSnapshot,
         reload,
         openExternal,
+        activate,
+        activateSite,
+        release,
+        releaseAll,
+        activeSite,
         dispose,
         bridgeInfo,
       };
@@ -2122,14 +2510,18 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** 工具栏与宿主共用的控制器：宿主在 apply 时创建一次，随插件生命周期释放。 */
+    /** 工具栏与宿主共用的控制器：会话管理器在 apply 时创建一次，随插件生命周期释放。 */
     function createController() {
-      const host = createHost();
+      const host = createHostManager();
       return {
         host,
+        /** 当前站点 id（面板与设置页都按它取状态与快照）。 */
+        activeSite() {
+          return host.activeSite();
+        },
         /** 设置页只读的快照摘要；不返回任何值，只有键数/条数/时间/标记。 */
         snapshotInfo() {
-          const site = readSnapshotSite();
+          const site = readSnapshotOf(host.activeSite());
           if (!site) return null;
           let size = 0;
           try {
@@ -2174,7 +2566,8 @@ window.__ModuleLoader__.load({
           host.reload();
         },
         openExternal() {
-          host.openExternal(SITE_URL);
+          // 管理器按当前站点选目标；不传 URL，避免把内置站地址硬塞给其它站。
+          host.openExternal();
         },
       };
     }
@@ -2204,6 +2597,8 @@ window.__ModuleLoader__.load({
         removeSite,
         moveSite,
         sitesForSidebar,
+        readKeepAliveLimit,
+        decideEvictions,
         normalizeSiteUrl,
         validateSiteName,
         slugSiteId,
