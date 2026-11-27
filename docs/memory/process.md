@@ -3,6 +3,12 @@
 > 格式：倒序，最新在最上；新条目插到本说明块紧下方。每条 ≤5 行：日期 ｜ 批次 ｜ 主题，加 2–3 条要点（完成/文件/设计变更/下一步）。
 > 会话结束协议追加，跨会话续接的唯一进度源。条数 >25 时，第 26 条及更早的整段剪切至 `process-archive.md` 顶部。
 
+## 2026-11-27 ｜ 计划05 ｜ 会话交接（P4 未开工）
+- 状态：P1 数据层 / P2 会话工厂 / P3 槽位与左栏均完成并提交（`a9120b1`、`97e1a93`、`26e90bd` 及 docs 提交）；`node --test` 68 全绿；client.js 3133 行；`__aiwaDev` 已删、用户数据已复原（仅 deepseek 站/快照）
+- 环境：profile 为 `link:D:\test\dsh-ai-webapps`（P2 临时切，P7 前须切回 GitHub pin `722fbe5`）；DSH 带 9222 运行中
+- P4 起点：①工具栏「关闭页面」+ 站名插值 ②站点管理面板升级为编辑器（`SitesEditor` 两处挂载）③设置页站点卡/分站快照/诊断当前站 ④图标选择器 + favicon 抓取 ⑤保活设置 UI；待验证 4/5/6/7（7 需用户亲手登录千问/Gemini）
+- 提醒：`sidebar.panellist.actions` 的 `onOpen(id)` 只认左栏条目，管理入口已改走 `layout.selectPanel`
+
 ## 2026-11-27 ｜ 计划05 ｜ P3 槽位与左栏完成
 - 结构：`panelIdOf(siteId)` 每站一行/一面板，`syncSites()` 收敛增删改名换序；零启用注册 `ai-webapps:setup` 占位行 + 空态面板；每站图标带四色状态点
 - 关键发现（验证 3）：宿主 `sidebar.panellist.actions` 给的 `onOpen(id)` 只认左栏条目，对 `ai-webapps:manage` 是 no-op → 管理面板改走 `ctx.layout.selectPanel`；「更多」菜单入口本身可用
