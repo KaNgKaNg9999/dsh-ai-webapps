@@ -13,7 +13,7 @@
 |---|---|
 | 产品名 | **AI Site Router**（设置导航、设置页标题、管理页、插件详情页统一用它，不另起中文译名） |
 | 管理页名 | 站点管理（Site manager） |
-| 包名 / 仓库 / 存储键 | **不变**：`dsh-ai-webapps`、`dsh-ai-webapps.sites.v2`、`dsh-ai-webapps.snapshot.v1`（改包名要迁移已装 GitHub pin 与快照，不划算） |
+| 包名 / 仓库 / 存储键 | **不变**：`dsh-ai-webapps`、`dsh-ai-webapps.sites.v1`（结构内 `version` 升到 2）、`dsh-ai-webapps.snapshot.v1`（改包名要迁移已装 GitHub pin 与快照，不划算） |
 | 面板标题 | `<站点名> 网页`（如 `DeepSeek 网页`、`千问 网页`） |
 | 一句话定位 | 把多个 AI 网页放进主面板：左栏一站一行，切换不重载，登录一次后同机重启保持登录 |
 
@@ -63,7 +63,7 @@
 
 ### 3.1 站点表
 
-键 `dsh-ai-webapps.sites.v2`（同一个存储键内 `version` 升到 2；读时兼容 v1 表，写回 v2）。
+键 `dsh-ai-webapps.sites.v1` **不换键**，只把结构内 `version` 升到 2（读时兼容 v1 表与缺失字段，写回统一写 v2）。不新建 `.v2` 键：避免留下孤儿键，也让"删掉插件重装"的清理路径保持两个键的简单口径。
 
 | 字段 | 类型 | 规则 |
 |---|---|---|
