@@ -3,6 +3,13 @@
 > 格式：倒序，最新在最上；新条目插到本说明块紧下方。每条 ≤5 行：日期 ｜ 批次 ｜ 主题，加 2–3 条要点（完成/文件/设计变更/下一步）。
 > 会话结束协议追加，跨会话续接的唯一进度源。条数 >25 时，第 26 条及更早的整段剪切至 `process-archive.md` 顶部。
 
+## 2026-11-27 ｜ 计划05 ｜ P2 会话工厂完成（多实例）
+- 结构：`createHost(site)` 工厂 + `createHostManager()`（Map 会话、单例容器、逐元素显隐、几何/inert 收归管理器）；日志 `[aiwa][site:<id>]` 入缓冲带 site 字段；诊断 `{activeSite, loaded, sites[]}`
+- 保活：`keepalive.v1`（默认 all、≤4GB 默认 2）+ `decideEvictions` 淘汰；release 回收元素与 lease
+- 真机：单站不重载回归通过；双站并发 ready、增量内存约 0.40 GB/站（2.30→2.70 GB）；后台站崩溃不影响当前站、切回新 lease 重建并 backfill=validated；修复 dispose 先清 webview 导致泄漏的缺陷
+- 环境：profile 临时切 `link:D:\test\dsh-ai-webapps`（原 github pin 722fbe5，P7 切回）；验证用 `__aiwaDev` 调试出口已删除；`node --test` 68 条全绿，client.js 2705 行
+- 下一步：P3 槽位与左栏（动态注册注销 + 状态点 + 零启用占位行 + 更多菜单入口）；验证项 1/3/4/5 在 P3 做
+
 ## 2026-11-27 ｜ 计划05 ｜ P1 数据层完成（行为等价）
 - 代码：站点表 v2（migrate/read/write/add/update/remove/move/sitesForSidebar）+ URL/名称/id 校验；快照按站点 id 读写（旧三函数降为 deepseek 薄包装）；LOGIN_HINTS 与 buildProbeScript/buildCollectScript
 - 存储：站点表不换键（`sites.v1` 内 `version:2`），首次读取就地迁移；内置 DeepSeek 恒在、名称地址复原；无效条目丢弃计数

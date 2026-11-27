@@ -8,7 +8,7 @@
 - 不是什么：不是通用浏览器；不是 API/模型接入替代方案；不改 DSH 应用本体；V1 不做多站与登录态跨机迁移。
 - 技术栈：纯 JS（无构建）DSH client bundle；React 由宿主 `window.__ModuleLoader__` 提供；无第三方依赖；依赖 DSH `0.2.2-rc.5` 的 Slot 契约与 `globalThis.dshDesktop.browser` 桥（`protocolVersion: 1`）。
 - 关键目录：`client.js`（Client 半区全部实现）｜`index.js`（Host 空壳）｜`cordis.patch.yml`（bundle 行）｜`locale/`｜`docs/`。
-- 命令：`install_bundle`（本地目录，或 `git+https://github.com/KaNgKaNg9999/dsh-ai-webapps.git#<40 位 commit>`，见 README）/ 无 / `node --test`（65 条断言：V1 41 + V2 数据层 24，零依赖）／ M0/M1 真机验收 ／ 真机自动化取证（`node tools/cdp-eval.mjs list|eval|listen|net|watch|crash`，**需带 `--remote-debugging-port=9222` 启动 DSH**，见 `docs/CODING.md` §2.1）/ 无 / `node --check client.js`
+- 命令：`install_bundle`（开发期指向本目录；交付 `git+https://github.com/KaNgKaNg9999/dsh-ai-webapps.git#<40 位 commit>`，见 README）/ 无 / `node --test`（68 条断言：V1 41 + V2 数据层 24 + 保活 3，零依赖）／ M0/M1 真机验收 ／ 真机自动化取证（`node tools/cdp-eval.mjs list|eval|listen|net|watch|crash`，**需带 `--remote-debugging-port=9222` 启动 DSH**，见 `docs/CODING.md` §2.1）/ 无 / `node --check client.js`
 - 分支/发布：主分支 `main`；远端 `github.com/KaNgKaNg9999/dsh-ai-webapps`（2026-11-27 建立）；`v1.0.0`（tag 指向 `722fbe5`）已发布；交付=GitHub pin 完整 commit 直装，本地目录仅开发用，V1 不发 npm（D2 决策）。
 - 文档语言：中文。
 - 红线：不改 DSH 应用本体；不写入明文凭据。
