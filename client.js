@@ -178,6 +178,115 @@ window.__ModuleLoader__.load({
       return result;
     }
 
+    // ── 图标（P4）：内置简笔 / 文字 + 8 色 / 官方图标三档 ───────────────
+    // 存储只进站点表（icon.kind / value / color），不进登录快照；图片上传留给 V2.1。
+
+    const ICON_PRESETS = ['globe', 'chat', 'spark', 'bolt', 'leaf', 'orbit', 'layers', 'book'];
+    const ICON_COLORS = [
+      { id: 'indigo', value: '#4D6BFE' },
+      { id: 'violet', value: '#8B5CF6' },
+      { id: 'rose', value: '#E5484D' },
+      { id: 'amber', value: '#F5A524' },
+      { id: 'green', value: '#17A34A' },
+      { id: 'teal', value: '#0EA5A5' },
+      { id: 'slate', value: '#64748B' },
+      { id: 'pink', value: '#DB2777' },
+    ];
+
+    /** 站点名的首字（图标兜底）：空名回落 `?`。 */
+    function siteInitial(name) {
+      const text = String(name || '').trim();
+      return text ? text.slice(0, 1) : '?';
+    }
+
+    /** 域名哈希出稳定色相，保证自建站图标彼此有区分度。 */
+    function siteHue(id) {
+      const text = String(id || '');
+      let hash = 0;
+      for (let index = 0; index < text.length; index += 1) {
+        hash = (hash * 31 + text.charCodeAt(index)) % 360;
+      }
+      return hash;
+    }
+
+    function defaultIconColor(site) {
+      return 'hsl(' + String(siteHue(site && site.id)) + ', 62%, 46%)';
+    }
+
+    /**
+     * 图标解析（纯函数）：显式简笔/文字 > 官方图标 > 首字兜底。
+     * 内置站的「官方图标」是自带鲸鱼标记（离线可用），显式设置仍然优先。
+     */
+    function resolveSiteIcon(site) {
+      const icon = normalizeIcon(site && site.icon);
+      if (icon.kind === 'preset' && ICON_PRESETS.indexOf(icon.value) >= 0) {
+        return { mode: 'preset', preset: icon.value, color: icon.color || defaultIconColor(site) };
+      }
+      if (icon.kind === 'text') {
+        const text = String(icon.value || '').trim().slice(0, 2);
+        return {
+          mode: 'text',
+          text: text || siteInitial(site && site.name),
+          color: icon.color || defaultIconColor(site),
+        };
+      }
+      if (site && site.builtin) return { mode: 'builtin' };
+      if (icon.kind === 'favicon' && icon.value) return { mode: 'image', src: icon.value };
+      return { mode: 'text', text: siteInitial(site && site.name), color: icon.color || defaultIconColor(site) };
+    }
+
+    /**
+     * 从 webview 的 `page-favicon-updated` 或 guest 内的 link 抓取里挑一个可用图标地址。
+     * 只接受站点自己给的 http(s) 或小体积 data:image；不猜默认路径（DeepSeek 的
+     * `/favicon.ico` 会返回 200 + HTML，猜路径反而更差）。
+     */
+    function pickFavicon(list) {
+      const items = Array.isArray(list) ? list : (typeof list === 'string' ? [list] : []);
+      for (const item of items) {
+        if (typeof item !== 'string') continue;
+        const text = item.trim();
+        if (!text) continue;
+        if (/^https?:\/\//i.test(text)) return text.slice(0, 2048);
+        if (/^data:image\//i.test(text) && text.length <= 2048) return text;
+      }
+      return '';
+    }
+
+    /** 登录识别方式：命中预设 hints 记 `preset`，否则 `generic`。 */
+    function loginHintKindOf(site) {
+      return siteLoginHints(site) === LOGIN_HINTS.default ? 'generic' : 'preset';
+    }
+
+    /**
+     * 「免登录」能力标注：`ok` 有把握、`unknown` 未知、`no` 明确不承诺。
+     * 依据是登录态落点（localStorage / cookie 可读 vs HttpOnly + IndexedDB），
+     * 待验证 7 完成后只改这张表，不改 UI。
+     */
+    const LOGIN_PERSISTENCE = {
+      deepseek: 'ok',
+      tongyi: 'unknown',
+      kimi: 'unknown',
+      gemini: 'no',
+    };
+
+    function loginPersistenceOf(site) {
+      const id = site && site.id ? String(site.id).toLowerCase() : '';
+      if (id && LOGIN_PERSISTENCE[id]) return LOGIN_PERSISTENCE[id];
+      const host = site && site.url ? (normalizeSiteUrl(site.url).host || '') : '';
+      const label = host ? registrableLabel(host.split('.')) : '';
+      if (label && LOGIN_PERSISTENCE[label]) return LOGIN_PERSISTENCE[label];
+      return 'unknown';
+    }
+
+    /** 文案插值：宿主 `t` 的签名不保证带参，统一自己替换 `%s` / `%d`。 */
+    function formatText(text, ...args) {
+      let index = 0;
+      return String(text).replace(/%[sd]/g, (token) => {
+        if (index >= args.length) return token;
+        return String(args[index++]);
+      });
+    }
+
     /** 域名里"注册域"那一段（处理 co.uk / com.cn 这类两段后缀）。 */
     function registrableLabel(labels) {
       const parts = Array.isArray(labels) ? labels.filter(Boolean) : [];
@@ -429,17 +538,43 @@ window.__ModuleLoader__.load({
     }
 
     // ── 页面保活策略 ─────────────────────────────────────────────────
-    // 默认全部保活；设置项（P4 落地 UI）可取 all / 2 / 1；内存 ≤4GB 的机器默认降为 2。
+    // 默认全部保活；设置项可取 all / 4 / 2 / 1；内存 ≤4GB 的机器默认降为 2。
     const KEEPALIVE_KEY = 'dsh-ai-webapps.keepalive.v1';
+
+    /** 保活设置的归一值：'' 表示没设过（走机器内存默认），其余为 all / 4 / 2 / 1。 */
+    function normalizeKeepAliveSetting(value) {
+      const text = String(value === null || value === undefined ? '' : value).trim().toLowerCase();
+      if (text === 'all' || text === '0') return 'all';
+      if (text === '1' || text === '2' || text === '4') return text;
+      return '';
+    }
+
+    /** 读取显式保活设置（没设过返回 ''）；设置页下拉框据此回显。 */
+    function readKeepAliveSetting() {
+      try {
+        return normalizeKeepAliveSetting(localStorage.getItem(KEEPALIVE_KEY));
+      } catch (error) {
+        return '';
+      }
+    }
+
+    /** 写入保活设置：'' 清除（回到默认），非法值不落库。 */
+    function writeKeepAliveSetting(value) {
+      const normalized = normalizeKeepAliveSetting(value);
+      if (value !== '' && value !== null && value !== undefined && !normalized) return false;
+      try {
+        if (!normalized) localStorage.removeItem(KEEPALIVE_KEY);
+        else localStorage.setItem(KEEPALIVE_KEY, normalized);
+        return true;
+      } catch (error) {
+        log('warn', '[aiwa] keep-alive setting write failed', error && error.message);
+        return false;
+      }
+    }
 
     /** 返回保活上限；0 表示不限制。 */
     function readKeepAliveLimit() {
-      let stored = '';
-      try {
-        stored = localStorage.getItem(KEEPALIVE_KEY) || '';
-      } catch (error) {
-        stored = '';
-      }
+      const stored = readKeepAliveSetting();
       if (stored === 'all') return 0;
       if (stored === '1' || stored === '2' || stored === '4') return Number(stored);
       let memory = 0;
@@ -467,6 +602,26 @@ window.__ModuleLoader__.load({
       return probe && probe.token && !probe.login ? 'valid' : 'stale';
     }
 
+    /**
+     * 快照里是否本来就有 token 键（按站点 hints 判定）。
+     * 匹配口径与 guest 探针一致（键名小写后包含 hint 子串），否则同一份快照
+     * 会出现「探针说有 token、这里说没有」的不一致。
+     * 自定义站的快照可能只是"宽松采集"（localStorage 非空但无 token），
+     * 这种快照回填后不应因为"没有 token"被判失效，否则每次打开都误报登录失效。
+     */
+    function snapshotHasTokenKey(snapshot, hints) {
+      if (!snapshot || typeof snapshot !== 'object') return false;
+      const resolved = resolveHints(hints);
+      const stored = snapshot.localStorage && typeof snapshot.localStorage === 'object'
+        ? snapshot.localStorage : {};
+      const keys = Object.keys(stored).filter((key) => String(stored[key] || '').length > 0)
+        .map((key) => String(key).toLowerCase());
+      return resolved.tokenKeys.some((token) => {
+        const needle = String(token).toLowerCase();
+        return keys.some((key) => key.indexOf(needle) >= 0);
+      });
+    }
+
     /** 有 token 却仍在登录路径：站点可能还在跳转，给一次复核机会。 */
     function needsProbeRetry(probe) {
       return !!(probe && probe.token && probe.login);
@@ -491,11 +646,23 @@ window.__ModuleLoader__.load({
     /** 复制诊断信息：只含状态、键数与已脱敏日志，不含任何凭据值。 */
     function buildDiagnosticReport(diag, entries) {
       const lines = ['[aiwa] diagnostics'];
+      if (diag && diag.activeSite) {
+        lines.push('active=' + diag.activeSite + ' loaded=' + String(diag.loaded || 0)
+          + ' bridge=' + diag.bridge);
+      }
       lines.push('phase=' + diag.phase + ' lease=' + (diag.lease || '-') + ' host=' + (diag.host || '-')
         + ' crashes=' + String(diag.crashes) + ' backfill=' + diag.backfill + ' bridge=' + diag.bridge);
       lines.push('snapshot=' + (diag.hasSnapshot ? (diag.stale ? 'stale' : 'valid') : 'none')
         + ' keys=' + String(diag.keys) + ' savedAt='
         + (diag.savedAt ? new Date(diag.savedAt).toISOString() : '-'));
+      if (Array.isArray(diag.sites)) {
+        for (const item of diag.sites) {
+          lines.push('site=' + item.site + ' phase=' + item.phase + ' backfill=' + item.backfill
+            + ' crashes=' + String(item.crashes)
+            + ' snapshot=' + (item.hasSnapshot ? (item.stale ? 'stale' : 'valid') : 'none')
+            + ' keys=' + String(item.keys));
+        }
+      }
       lines.push('--- logs (last ' + String(entries.length) + ') ---');
       for (const entry of entries) lines.push(formatClock(entry.ts) + ' [' + entry.level + '] ' + entry.text);
       return lines.join('\n');
@@ -532,11 +699,12 @@ window.__ModuleLoader__.load({
       settingsDesc: '把 DeepSeek 网页版放进主面板：切面板不重载，登录一次后本机重启保持登录。',
       settingsOpen: '打开面板',
       settingsTarget: '面板位置',
-      settingsTargetValue: '左栏「DeepSeek」行 → 主面板',
+      settingsTargetValue: '左栏站点行 → 主面板（每站一个）',
       settingsSite: '站点',
       settingsUrl: '地址',
       settingsCopy: '复制地址',
       settingsSnapshot: '登录快照',
+      settingsLoginPersist: '免登录',
       settingsStatusSaved: '已保存',
       settingsStatusMissing: '未保存',
       settingsStatusStale: '已失效',
@@ -581,6 +749,75 @@ window.__ModuleLoader__.load({
       close: '完成',
       yes: '是',
       no: '否',
+      // ── V2 多站文案（P4，对应设计 §12）────────────────────────────
+      appName: 'AI Site Router',
+      appDesc: '把多个 AI 网页放进主面板：左栏一站一行，切换不重载，登录一次后本机重启保持登录。',
+      panelTitle: '%s 网页',
+      panelClose: '关闭页面',
+      panelCloseHint: '关闭页面（登录保留）',
+      panelCloseDisabled: '没有已打开的页面',
+      panelClosed: '已关闭 %s 页面，登录已保留',
+      siteLoading: '正在加载 %s…',
+      sites: '站点',
+      sitesAdd: '添加站点',
+      sitesManage: '站点管理',
+      sitesOpenManager: '打开站点管理',
+      sitesDone: '完成',
+      sitesBuiltin: '内置',
+      sitesEnabled: '已启用',
+      sitesDisabled: '已停用',
+      sitesMoveUp: '上移',
+      sitesMoveDown: '下移',
+      sitesEdit: '编辑',
+      sitesDelete: '删除',
+      sitesDeleteConfirm: '确认删除（含登录）',
+      sitesName: '名称',
+      sitesUrl: '网址',
+      sitesIcon: '图标',
+      sitesIconDefault: '官方图标',
+      sitesIconReset: '恢复默认',
+      sitesIconPreset: '简笔图标',
+      sitesIconText: '文字图标',
+      sitesIconTextHint: '1–2 个字',
+      sitesIconColor: '颜色',
+      sitesCancel: '取消',
+      sitesSave: '保存',
+      sitesDetails: '详情',
+      sitesHint: '登录识别',
+      sitesSnapshotMeta: '%d 键 · %d cookie',
+      sitesRelease: '释放页面',
+      sitesReleaseAll: '释放全部页面',
+      sitesLoaded: '已加载 %d 个站点',
+      sitesLoadedHint: '已加载 %d 个站点，内存占用可能偏高',
+      sitesKeepAlive: '页面保活',
+      sitesKeepAliveAll: '全部（默认）',
+      sitesKeepAliveTwo: '最近 2 个',
+      sitesKeepAliveOne: '仅当前',
+      sitesKeepAliveAllNow: '当前：全部保活',
+      sitesKeepAliveLimited: '当前实际保留最近 %d 个',
+      sitesKeepAliveNote: '保活只影响本次运行；重启后页面重新加载，登录态靠快照恢复。',
+      sitesNameInvalid: '名称需 1–16 个字',
+      sitesNameDup: '已有同名站点',
+      sitesUrlInvalid: '需要 https 开头的网址',
+      sitesUrlDup: '这个网址已经添加过',
+      sitesLimit: '最多 12 个站点',
+      sitesUrlChange: '修改网址会清除本站已保存的登录',
+      sitesDeleted: '已删除 %s',
+      sitesAdded: '已添加 %s',
+      sitesSaved: '已保存站点修改',
+      sitesEmpty: '还没有站点。添加一个即可开始。',
+      sitesHintPreset: '预设',
+      sitesHintGeneric: '通用',
+      sitesSnapshotEmpty: '本站还没有保存的登录。',
+      sitesHintNeedsPanel: '打开一次该站面板后才可立即保存。',
+      snapNeedsSignin: '在面板里登录一次后即可保存',
+      loginPersistOk: '免登录：可用',
+      loginPersistUnknown: '免登录：未知',
+      loginPersistNo: '免登录：不可用',
+      diagSite: '当前站点',
+      diagLoaded: '已加载站点',
+      settingsLimitMulti1: '同时使用多个站点时，较早使用的站点可能在切回时重新加载（登录态保留）。',
+      settingsLimitMulti2: '部分站点（如 Gemini）的登录态主要存在 HttpOnly cookie 与 IndexedDB 中，重启后免登录可能不成立。',
     };
 
     const en = {
@@ -614,11 +851,12 @@ window.__ModuleLoader__.load({
       settingsDesc: 'Embeds the DeepSeek web app in the main panel: switching panels never reloads it, and one sign-in survives restarts on this machine.',
       settingsOpen: 'Open panel',
       settingsTarget: 'Panel location',
-      settingsTargetValue: 'Sidebar "DeepSeek" row → main panel',
+      settingsTargetValue: 'Sidebar site row → main panel (one per site)',
       settingsSite: 'Site',
       settingsUrl: 'URL',
       settingsCopy: 'Copy address',
       settingsSnapshot: 'Saved sign-in',
+      settingsLoginPersist: 'Sign-in persistence',
       settingsStatusSaved: 'Saved',
       settingsStatusMissing: 'Not saved',
       settingsStatusStale: 'Expired',
@@ -663,6 +901,75 @@ window.__ModuleLoader__.load({
       close: 'Done',
       yes: 'yes',
       no: 'no',
+      // ── V2 multi-site copy (P4, design §12)─────────────────────────
+      appName: 'AI Site Router',
+      appDesc: 'Puts several AI web apps in the main panel: one sidebar row per site, switching never reloads, and one sign-in survives restarts on this machine.',
+      panelTitle: '%s web',
+      panelClose: 'Close page',
+      panelCloseHint: 'Close page (sign-in kept)',
+      panelCloseDisabled: 'No open page',
+      panelClosed: 'Closed the %s page; sign-in kept',
+      siteLoading: 'Loading %s…',
+      sites: 'Sites',
+      sitesAdd: 'Add site',
+      sitesManage: 'Site manager',
+      sitesOpenManager: 'Open site manager',
+      sitesDone: 'Done',
+      sitesBuiltin: 'Built-in',
+      sitesEnabled: 'Enabled',
+      sitesDisabled: 'Disabled',
+      sitesMoveUp: 'Move up',
+      sitesMoveDown: 'Move down',
+      sitesEdit: 'Edit',
+      sitesDelete: 'Delete',
+      sitesDeleteConfirm: 'Confirm delete (with sign-in)',
+      sitesName: 'Name',
+      sitesUrl: 'URL',
+      sitesIcon: 'Icon',
+      sitesIconDefault: 'Official icon',
+      sitesIconReset: 'Use official icon',
+      sitesIconPreset: 'Simple icon',
+      sitesIconText: 'Letter icon',
+      sitesIconTextHint: '1–2 characters',
+      sitesIconColor: 'Color',
+      sitesCancel: 'Cancel',
+      sitesSave: 'Save',
+      sitesDetails: 'Details',
+      sitesHint: 'Sign-in detection',
+      sitesSnapshotMeta: '%d keys · %d cookies',
+      sitesRelease: 'Release page',
+      sitesReleaseAll: 'Release all pages',
+      sitesLoaded: 'Loaded %d sites',
+      sitesLoadedHint: '%d sites loaded; memory use may be high',
+      sitesKeepAlive: 'Page keep-alive',
+      sitesKeepAliveAll: 'All (default)',
+      sitesKeepAliveTwo: 'Most recent 2',
+      sitesKeepAliveOne: 'Current only',
+      sitesKeepAliveAllNow: 'Now: all kept alive',
+      sitesKeepAliveLimited: 'Now keeping the most recent %d',
+      sitesKeepAliveNote: 'Keep-alive only lasts this run; pages reload after a restart and sign-in is restored from the snapshot.',
+      sitesNameInvalid: 'Name must be 1–16 characters',
+      sitesNameDup: 'A site with this name already exists',
+      sitesUrlInvalid: 'An https URL is required',
+      sitesUrlDup: 'This URL is already added',
+      sitesLimit: 'Up to 12 sites',
+      sitesUrlChange: 'Changing the URL clears this site saved sign-in',
+      sitesDeleted: 'Deleted %s',
+      sitesAdded: 'Added %s',
+      sitesSaved: 'Site changes saved',
+      sitesEmpty: 'No sites yet. Add one to get started.',
+      sitesHintPreset: 'Preset',
+      sitesHintGeneric: 'Generic',
+      sitesSnapshotEmpty: 'No saved sign-in for this site yet.',
+      sitesHintNeedsPanel: 'Open its panel once before saving now.',
+      snapNeedsSignin: 'Sign in inside its panel once to save it',
+      loginPersistOk: 'Sign-in persistence: available',
+      loginPersistUnknown: 'Sign-in persistence: unknown',
+      loginPersistNo: 'Sign-in persistence: unavailable',
+      diagSite: 'Active site',
+      diagLoaded: 'Loaded sites',
+      settingsLimitMulti1: 'When several sites are in use, an earlier one may reload when you switch back (its sign-in is kept).',
+      settingsLimitMulti2: 'Some sites (like Gemini) keep sign-in in HttpOnly cookies and IndexedDB, so staying signed in after a restart may not work.',
     };
 
     const CSS = [
@@ -758,13 +1065,66 @@ window.__ModuleLoader__.load({
       '.aiwa-menu-row{display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:18px;text-align:left;cursor:pointer}',
       '.aiwa-menu-row:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 8%,transparent)}',
       '.aiwa-menu-icon{display:inline-flex;flex:none}',
-      // 站点管理面板（P3 只读列表，P4 接编辑）。
+      // 站点管理面板 / 设置页共用的编辑器（P4）。
       '.aiwa-manage{flex:1;min-height:0;overflow:auto;padding:16px 20px;box-sizing:border-box}',
-      '.aiwa-manage-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;max-width:720px}',
-      '.aiwa-manage-row{display:flex;align-items:center;gap:10px;padding:10px 12px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}',
-      '.aiwa-manage-row[data-enabled="false"]{opacity:.55}',
-      '.aiwa-manage-name{font-size:13px;font-weight:500;flex:none}',
-      '.aiwa-manage-host{flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.aiwa-editor{display:flex;flex-direction:column;gap:12px;width:100%;max-width:720px;margin:0 auto;box-sizing:border-box}',
+      '.aiwa-editor[data-compact="true"]{gap:8px;max-width:none}',
+      '.aiwa-editor-head{display:flex;align-items:center;gap:8px;min-height:24px}',
+      '.aiwa-editor-title{font-size:13px;font-weight:600}',
+      '.aiwa-editor-empty{font-size:12.5px;line-height:19px;color:var(--dsw-alias-label-secondary)}',
+      '.aiwa-site-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}',
+      '.aiwa-site-row{display:flex;flex-direction:column;padding:8px 10px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}',
+      '.aiwa-site-row[data-enabled="false"]{opacity:.62}',
+      '.aiwa-site-main{display:flex;align-items:center;gap:8px;min-width:0}',
+      '.aiwa-site-order{flex:none;width:14px;font-size:11.5px;color:var(--dsw-alias-label-tertiary);text-align:right}',
+      '.aiwa-site-icon-btn{flex:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:1px solid transparent;border-radius:7px;background:transparent;cursor:pointer}',
+      '.aiwa-site-icon-btn:hover{border-color:var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent)}',
+      '.aiwa-site-id{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}',
+      '.aiwa-site-name{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500;min-width:0}',
+      '.aiwa-site-name-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.aiwa-site-host{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:16px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.aiwa-mini-btn{flex:none;font:inherit;font-size:11.5px;line-height:18px;min-width:22px;padding:2px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}',
+      '.aiwa-mini-btn:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);color:var(--dsw-alias-label-primary)}',
+      '.aiwa-mini-btn[disabled]{opacity:.4;cursor:default}',
+      '.aiwa-mini-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,var(--dsw-alias-border-l2))}',
+      '.aiwa-toggle{flex:none;position:relative;width:32px;height:18px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:transparent;cursor:pointer;transition:background .15s ease,border-color .15s ease}',
+      '.aiwa-toggle::after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:var(--dsw-alias-label-tertiary);transition:transform .15s ease,background .15s ease}',
+      '.aiwa-toggle[aria-checked="true"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 18%,transparent);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,var(--dsw-alias-border-l2))}',
+      '.aiwa-toggle[aria-checked="true"]::after{transform:translateX(14px);background:var(--dsw-alias-brand-primary)}',
+      '.aiwa-site-detail{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--dsw-alias-border-l1);font-size:12px;line-height:18px}',
+      '.aiwa-site-detail-key{color:var(--dsw-alias-label-tertiary);white-space:nowrap}',
+      '.aiwa-site-detail-val{color:var(--dsw-alias-label-secondary);word-break:break-all;min-width:0;user-select:text}',
+      '.aiwa-site-detail-actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}',
+      '.aiwa-site-form{display:flex;flex-direction:column;gap:8px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--dsw-alias-border-l1)}',
+      '.aiwa-field{display:flex;align-items:center;gap:8px;font-size:12px;line-height:18px}',
+      '.aiwa-field-key{flex:none;width:44px;color:var(--dsw-alias-label-tertiary)}',
+      '.aiwa-input{flex:1;min-width:0;font:inherit;font-size:12.5px;line-height:18px;padding:4px 8px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);outline:none}',
+      '.aiwa-input:focus{border-color:var(--dsw-alias-brand-primary)}',
+      '.aiwa-form-actions{display:flex;justify-content:flex-end;gap:8px}',
+      '.aiwa-picker{margin-top:8px;padding-top:8px;border-top:1px dashed var(--dsw-alias-border-l1);display:flex;flex-direction:column;gap:8px}',
+      '.aiwa-picker-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}',
+      '.aiwa-picker-key{flex:none;font-size:11.5px;color:var(--dsw-alias-label-tertiary);min-width:52px}',
+      '.aiwa-swatch{flex:none;width:20px;height:20px;padding:0;border-radius:6px;border:1px solid transparent;cursor:pointer}',
+      '.aiwa-swatch[aria-pressed="true"]{box-shadow:0 0 0 2px var(--dsw-alias-bg-base),0 0 0 3px var(--dsw-alias-brand-primary)}',
+      '.aiwa-picker-tile{flex:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:transparent;cursor:pointer}',
+      '.aiwa-picker-tile[aria-pressed="true"]{border-color:var(--dsw-alias-brand-primary);box-shadow:inset 0 0 0 1px var(--dsw-alias-brand-primary)}',
+      '.aiwa-icon-preview{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--dsw-alias-label-tertiary)}',
+      '.aiwa-block{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}',
+      '.aiwa-block-head{display:flex;align-items:center;gap:8px;min-height:22px}',
+      '.aiwa-block-title{font-size:12.5px;font-weight:600}',
+      '.aiwa-snap-row{display:flex;align-items:center;gap:8px;font-size:12px;line-height:18px;flex-wrap:wrap}',
+      '.aiwa-snap-name{flex:none;width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary)}',
+      '.aiwa-snap-meta{flex:1;min-width:120px;color:var(--dsw-alias-label-tertiary);font-size:11.5px}',
+      '.aiwa-select{font:inherit;font-size:12px;line-height:20px;padding:2px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}',
+      '.aiwa-empty-hint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}',
+      // 面板工具栏：四色状态点、分隔线与「关闭页面」（窄屏收成 ✕）。
+      '.aiwa-dot[data-state="ready"]{background:var(--dsw-alias-state-success-primary)}',
+      '.aiwa-dot[data-state="busy"]{background:var(--dsw-alias-state-warn-primary);animation:aiwa-pulse 1.5s ease-in-out infinite}',
+      '.aiwa-dot[data-state="error"]{background:var(--dsw-alias-state-error-primary)}',
+      '.aiwa-dot[data-state="idle"]{background:var(--dsw-alias-label-tertiary)}',
+      '.aiwa-toolbar-div{flex:none;width:1px;height:18px;margin:0 4px;background:var(--dsw-alias-border-l2)}',
+      '.aiwa-close-x{display:none}',
+      '@media (max-width:720px){.aiwa-close-text{display:none}.aiwa-close-x{display:inline}.aiwa-toolbar{padding:0 8px;gap:6px}.aiwa-toolbar-div{margin:0 2px}.aiwa-notice{max-width:180px}}',
     ].join('');
 
     /**
@@ -933,6 +1293,23 @@ window.__ModuleLoader__.load({
       ].join('\n');
     }
 
+    const FAVICON_SCRIPT = [
+      '(function () {',
+      '  var links = document.querySelectorAll(\'link[rel~="icon"],link[rel="shortcut icon"],link[rel="apple-touch-icon"]\');',
+      '  for (var i = 0; i < links.length; i++) {',
+      '    var node = links[i];',
+      '    if (!node) continue;',
+      '    var raw = node.getAttribute("href");',
+      '    if (!raw) continue;',
+      '    var href = raw;',
+      '    try { href = new URL(raw, location.href).href; } catch (error) { continue; }',
+      '    if (!/^https?:/i.test(href)) continue;',
+      '    return JSON.stringify({ href: href, rel: node.getAttribute("rel") || "" });',
+      '  }',
+      '  return JSON.stringify({ href: "" });',
+      '})()',
+    ].join('\n');
+
     /** 站点表：首次启动或从 v1 升级时落一次迁移结果（内置站恒在）。 */
     function ensureSites() {
       const table = readSites();
@@ -1050,6 +1427,7 @@ window.__ModuleLoader__.load({
       const probeScript = buildProbeScript(hints);
       const collectScript = buildCollectScript(hints);
       const onChange = options && typeof options.onChange === 'function' ? options.onChange : null;
+      const onFavicon = options && typeof options.onFavicon === 'function' ? options.onFavicon : null;
       const listeners = new Set();
       const bridgeInfo = readBridge();
       let state = {
@@ -1081,6 +1459,7 @@ window.__ModuleLoader__.load({
       let pollTimer = null;
       let validateTimer = null;
       let collecting = false;
+      let faviconAsked = false;
       // none → 本 guest 未回填；injecting/injected → 已注入待校验；validated → 已在用；invalid → 快照失效
       let backfill = 'none';
       document.addEventListener('visibilitychange', onDocumentVisibility);
@@ -1184,6 +1563,18 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /**
+       * 图标补充手段：站点没派发 `page-favicon-updated` 时，在 guest 内读 `<link rel=icon>`。
+       * 每个 guest 生命周期只问一次；用户显式设置过图标的判断在控制器里。
+       */
+      async function harvestFavicon() {
+        if (faviconAsked || !onFavicon || !webview || disposed) return;
+        faviconAsked = true;
+        const data = await runInGuest(FAVICON_SCRIPT);
+        const url = pickFavicon(data && data.href);
+        if (url) onFavicon(url);
+      }
+
       function scheduleCollect() {
         if (disposed || !webview) return;
         if (collectTimer) clearTimeout(collectTimer);
@@ -1265,6 +1656,7 @@ window.__ModuleLoader__.load({
       /** 页面已加载完且回填已落定后才发 ready；提前发 ready 会把未登录页露出来。 */
       function finishBackfill() {
         if (!loadFinished) return;
+        void harvestFavicon();
         if (state.phase === 'ready') {
           scheduleCollect();
           return;
@@ -1285,6 +1677,14 @@ window.__ModuleLoader__.load({
           if (!probe || webview !== element) return;
         }
         if (probeVerdict(probe) === 'stale') {
+          if (!snapshotHasTokenKey(readSnapshotOf(siteId), hints)) {
+            // 宽松快照（采集时就没有 token 键）：恢复成功即可，不按"token 丢失"判失效。
+            backfill = 'validated';
+            logSite('log', '[aiwa] loose snapshot restored; no token key to validate');
+            finishBackfill();
+            void collectSnapshot();
+            return;
+          }
           backfill = 'invalid';
           markStaleOf(siteId);
           emit({ notice: 'loginStale', restoring: false });
@@ -1586,6 +1986,12 @@ window.__ModuleLoader__.load({
         on('destroyed', () => {
           crash('destroyed');
         });
+        on('page-favicon-updated', (event) => {
+          if (!onFavicon) return;
+          const url = pickFavicon(event && event.favicons);
+          if (url) onFavicon(url);
+          else void harvestFavicon();
+        });
         on('console-message', forwardConsole);
         on('page-title-updated', (event) => {
           const title = event && typeof event.title === 'string' ? event.title : '';
@@ -1622,6 +2028,7 @@ window.__ModuleLoader__.load({
         }
         backfill = 'none';
         collecting = false;
+        faviconAsked = false;
         shownOnce = false;
         shownNow = false;
         loadFinished = false;
@@ -1822,7 +2229,8 @@ window.__ModuleLoader__.load({
      * - 保活：已创建的会话切走不销毁；release() 显式释放；崩溃只影响本站。
      * - 对 UI 暴露与 V1 单宿主同形的方法，避免面板/设置页改代码。
      */
-    function createHostManager() {
+    function createHostManager(options) {
+      const opts = options && typeof options === 'object' ? options : {};
       const sessions = new Map();
       const listeners = new Set();
       const recent = [];
@@ -1899,6 +2307,8 @@ window.__ModuleLoader__.load({
             syncContainer();
             broadcast();
           },
+          // favicon 只写站点表（图标不进登录快照）；用户显式设置的图标优先，由控制器判定。
+          onFavicon: typeof opts.onFavicon === 'function' ? (url) => opts.onFavicon(site, url) : null,
         });
         if (container) session.attachContainer(container);
         session.setSuspended(suspended);
@@ -1947,6 +2357,15 @@ window.__ModuleLoader__.load({
         const index = recent.indexOf(siteId);
         if (index >= 0) recent.splice(index, 1);
         session.dispose();
+        if (activeSiteId === siteId) {
+          // 删站后不要把"当前站点"停在已不存在的 id 上（诊断卡会显示幽灵站点）；
+          // 关页（站还在）保留 activeSiteId，诊断仍指回该站的未加载状态。
+          const table = readSites().sites;
+          if (!table.some((site) => site.id === siteId)) {
+            const next = table.find((site) => site.enabled !== false);
+            activeSiteId = next ? next.id : SITE_ID;
+          }
+        }
         syncContainer();
         broadcast();
         return true;
@@ -1954,6 +2373,35 @@ window.__ModuleLoader__.load({
 
       function releaseAll() {
         for (const id of [...sessions.keys()]) release(id);
+      }
+
+      /** 按当前保活上限立刻淘汰（设置页改完立即生效，不必等下次切站）。 */
+      function enforceKeepAlive() {
+        const limit = readKeepAliveLimit();
+        if (!limit) return;
+        for (const id of decideEvictions(recent.slice(), activeSiteId, limit)) {
+          log('[aiwa] keep-alive limit reached; releasing %s', id);
+          release(id);
+        }
+      }
+
+      /** 写保活设置并立即收敛：失败返回 false（存储满/隐私模式）。 */
+      function setKeepAlive(value) {
+        const ok = writeKeepAliveSetting(value);
+        if (ok) {
+          log('[aiwa] keep-alive setting saved: %s', normalizeKeepAliveSetting(value) || 'default');
+          enforceKeepAlive();
+          broadcast();
+        }
+        return ok;
+      }
+
+      function isLoaded(siteId) {
+        return sessions.has(siteId);
+      }
+
+      function loadedCount() {
+        return sessions.size;
       }
 
       function activeSite() {
@@ -2109,6 +2557,23 @@ window.__ModuleLoader__.load({
         return session ? session.collectSnapshot() : Promise.resolve(null);
       }
 
+      /** 指定站点的「立即保存」：面板没打开/未登录时返回 null（原因由调用方按状态判定）。 */
+      function collectSnapshotOf(siteId) {
+        const session = sessions.get(siteId);
+        return session ? session.collectSnapshot() : Promise.resolve(null);
+      }
+
+      /** 只清指定站点的快照；该站会话还在时由会话自己清（顺带更新状态）。 */
+      function clearSiteSnapshot(siteId) {
+        const session = sessions.get(siteId);
+        if (session) {
+          session.clearSnapshot();
+          return;
+        }
+        if (clearSnapshotOf(siteId)) log('[aiwa] snapshot cleared; site=%s', siteId);
+        broadcast();
+      }
+
       function clearSnapshot() {
         const session = sessions.get(activeSiteId);
         if (session) {
@@ -2162,6 +2627,8 @@ window.__ModuleLoader__.load({
         logEntries,
         clearLogs,
         collectSnapshot,
+        collectSnapshotOf,
+        clearSiteSnapshot,
         clearSnapshot,
         reload,
         openExternal,
@@ -2169,6 +2636,11 @@ window.__ModuleLoader__.load({
         activateSite,
         release,
         releaseAll,
+        enforceKeepAlive,
+        setKeepAlive,
+        isLoaded,
+        loadedCount,
+        notify: broadcast,
         activeSite,
         dispose,
         bridgeInfo,
@@ -2233,6 +2705,19 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 设置页/管理面板用的短时间戳：月/日 时:分（省掉年份与秒，避免窄卡换行）。 */
+    function formatStamp(ts) {
+      if (!ts) return '';
+      try {
+        const date = new Date(ts);
+        const pad = (value) => String(value).padStart(2, '0');
+        return pad(date.getMonth() + 1) + '/' + pad(date.getDate()) + ' '
+          + pad(date.getHours()) + ':' + pad(date.getMinutes());
+      } catch (error) {
+        return String(ts);
+      }
+    }
+
     function formatSize(size) {
       if (!size) return '0 KB';
       if (size < 1024) return size + ' B';
@@ -2254,40 +2739,78 @@ window.__ModuleLoader__.load({
       return h('div', { ref, className: 'aiwa-host' });
     }
 
-    // ── 站点图标 / 面板 / 空态 / 管理面板 / 「更多」菜单行（P3）────────────
+    // ── 站点图标 / 面板 / 空态 / 管理面板 / 「更多」菜单行 ────────────────
 
-    function siteInitial(name) {
-      const text = String(name || '').trim();
-      return text ? text.slice(0, 1) : '?';
-    }
-
-    /** 域名哈希出稳定色相，保证自建站图标彼此有区分度。 */
-    function siteHue(id) {
-      const text = String(id || '');
-      let hash = 0;
-      for (let index = 0; index < text.length; index += 1) {
-        hash = (hash * 31 + text.charCodeAt(index)) % 360;
+    /** 内置简笔图标（白色描边/填充，放在着色圆角块上）。 */
+    function PresetGlyph({ name, size }) {
+      const edge = typeof size === 'number' && size > 0 ? size : 16;
+      const stroke = { fill: 'none', stroke: '#fff', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' };
+      const solid = { fill: '#fff', stroke: 'none' };
+      let children = [];
+      if (name === 'globe') {
+        children = [
+          h('circle', { key: 'c', cx: 12, cy: 12, r: 8.5, ...stroke }),
+          h('path', { key: 'p', d: 'M3.5 12h17M12 3.5c3.4 3.6 3.4 13.4 0 17M12 3.5c-3.4 3.6-3.4 13.4 0 17', ...stroke }),
+        ];
+      } else if (name === 'chat') {
+        children = [h('path', { key: 'p', d: 'M4 6.5A2.5 2.5 0 016.5 4h11A2.5 2.5 0 0120 6.5v7A2.5 2.5 0 0117.5 16H10l-4.5 4v-4H6.5A2.5 2.5 0 014 13.5z', ...stroke })];
+      } else if (name === 'spark') {
+        children = [h('path', { key: 'p', d: 'M12 2.8l2.4 6.8 6.8 2.4-6.8 2.4L12 21.2l-2.4-6.8L2.8 12l6.8-2.4z', ...solid })];
+      } else if (name === 'bolt') {
+        children = [h('path', { key: 'p', d: 'M13.5 2.5L5 13.5h5.2L9.5 21.5 19 10.2h-5.6z', ...solid })];
+      } else if (name === 'leaf') {
+        children = [
+          h('path', { key: 'p', d: 'M20 4c0 9.4-6.1 14.6-15 14.6C5 9.2 11.1 4 20 4z', ...stroke }),
+          h('path', { key: 'q', d: 'M4 20c4.2-5 8.6-9 15-14', ...stroke }),
+        ];
+      } else if (name === 'orbit') {
+        children = [
+          h('circle', { key: 'c', cx: 12, cy: 12, r: 3.6, ...solid }),
+          h('path', { key: 'p', d: 'M20.4 8.6c1.4 2.4-.8 6-4.9 8.4-4.1 2.4-8.4 2.4-9.9 0-1.4-2.4.8-6 4.9-8.4 4.1-2.4 8.4-2.4 9.9 0z', ...stroke }),
+        ];
+      } else if (name === 'layers') {
+        children = [
+          h('path', { key: 'a', d: 'M12 3.4l8.4 4.7L12 12.8 3.6 8.1z', ...stroke }),
+          h('path', { key: 'b', d: 'M4.2 12.2L12 16.6l7.8-4.4M4.2 16.2L12 20.6l7.8-4.4', ...stroke }),
+        ];
+      } else if (name === 'book') {
+        children = [
+          h('path', { key: 'a', d: 'M5 4.5h10.5A2.5 2.5 0 0118 7v12.5H7.5A2.5 2.5 0 005 22z', ...stroke }),
+          h('path', { key: 'b', d: 'M5 4.5V18M9 8.5h5', ...stroke }),
+        ];
+      } else {
+        children = [h('circle', { key: 'c', cx: 12, cy: 12, r: 7.5, ...stroke })];
       }
-      return hash;
+      return h('svg', {
+        width: edge,
+        height: edge,
+        viewBox: '0 0 24 24',
+        'aria-hidden': true,
+        focusable: 'false',
+        style: { display: 'block' },
+      }, children);
     }
 
-    /** 站点图标：内置站用自带标记；其余优先 favicon，缺失或加载失败时退回首字方块。 */
+    /** 站点图标：显式简笔/文字 > 内置站鲸鱼或官方 favicon > 首字兜底（绝不破图）。 */
     function SiteMark({ site, size }) {
       const edge = typeof size === 'number' && size > 0 ? size : 16;
-      const icon = site && site.icon && typeof site.icon === 'object' ? site.icon : { kind: 'favicon' };
+      const view = resolveSiteIcon(site);
       const [broken, setBroken] = useState(false);
-      if (site && site.builtin) return h(DeepSeekGlyph, { size: edge });
-      if (icon.kind === 'favicon' && icon.value && !broken) {
+      useEffect(() => {
+        setBroken(false);
+      }, [view.mode, view.src, view.preset, view.text, view.color]);
+      if (view.mode === 'builtin') return h(DeepSeekGlyph, { size: edge });
+      if (view.mode === 'image' && !broken) {
         return h('img', {
           className: 'aiwa-site-img',
-          src: icon.value,
+          src: view.src,
           width: edge,
           height: edge,
           alt: '',
           onError: () => setBroken(true),
         });
       }
-      const color = icon.color || ('hsl(' + String(siteHue(site && site.id)) + ', 62%, 46%)');
+      const color = view.color || defaultIconColor(site);
       return h('span', {
         className: 'aiwa-site-letter',
         style: {
@@ -2297,17 +2820,22 @@ window.__ModuleLoader__.load({
           fontSize: Math.max(9, Math.round(edge * 0.52)) + 'px',
         },
         'aria-hidden': 'true',
-      }, siteInitial(site && site.name));
+      }, view.mode === 'preset'
+        ? h(PresetGlyph, { name: view.preset, size: Math.round(edge * 0.66) })
+        : (view.text || siteInitial(site && site.name)));
     }
 
     /** 左栏图标：站点标记 + 右下角状态点（灰=未加载 / 黄=进行中 / 绿=就绪 / 红=异常）。 */
     function makeSiteIcon(controller, site) {
       return function SiteIcon(owner) {
-        const [status, setStatus] = useState(() => controller.host.statusOf(site.id));
+        // 版本号驱动重渲染：换图标时状态点字符串可能不变（同为 ready），
+        // 直接 setStatus 会被 React 判等跳过，图标就停在旧值。
+        const [, setVersion] = useState(0);
         useEffect(
-          () => controller.host.subscribe(() => setStatus(controller.host.statusOf(site.id))),
+          () => controller.host.subscribe(() => setVersion((value) => value + 1)),
           [controller, site.id],
         );
+        const status = controller.host.statusOf(site.id);
         const edge = owner && typeof owner.size === 'number' && owner.size > 0 ? owner.size : 16;
         return h('span', { className: 'aiwa-site-icon' },
           h(SiteMark, { site, size: edge }),
@@ -2339,16 +2867,27 @@ window.__ModuleLoader__.load({
         const [snapshot, setSnapshot] = useState(() => host.stateOf(site.id));
         const [note, setNote] = useState(null);
         const stageRef = useRef(null);
+        const closeTimer = useRef(null);
         const bridge = useMemo(readBridge, []);
+        const title = formatText(t('panelTitle'), site.name);
 
         useEffect(() => host.subscribe(() => setSnapshot(host.stateOf(site.id))), [host, site.id]);
 
         useEffect(() => {
-          host.activate(site.id);
+          // 传站点对象而不是 id：会话闭包与左栏图标共用同一个对象，favicon 到达时原地更新即可。
+          host.activateSite(site);
           const element = stageRef.current;
           if (!element) return undefined;
           return host.observePlaceholder(element);
         }, [host, site.id]);
+
+        // 「关闭页面」要回会话：宿主导航会立刻卸载本面板，toast 必须先留在屏幕上再走。
+        useEffect(() => () => {
+          if (closeTimer.current) {
+            clearTimeout(closeTimer.current);
+            closeTimer.current = null;
+          }
+        }, []);
 
         useEffect(() => {
           if (!note) return undefined;
@@ -2369,6 +2908,19 @@ window.__ModuleLoader__.load({
         const failed = snapshot.phase === 'failed';
         const manualRetry = failed || (snapshot.phase === 'crashed' && !!snapshot.stopped);
         const busy = snapshot.phase === 'starting' || snapshot.phase === 'loading';
+        // 四色状态点：灰（未加载）/ 黄（进行中）/ 绿（就绪）/ 红（异常）。
+        const status = host.statusOf(site.id);
+        const closeDisabled = status === 'idle';
+        const onClose = () => {
+          if (closeDisabled) return;
+          showNote(formatText(t('panelClosed'), site.name), 'ok');
+          controller.releaseSite(site.id);
+          if (closeTimer.current) clearTimeout(closeTimer.current);
+          closeTimer.current = setTimeout(() => {
+            closeTimer.current = null;
+            controller.selectConversation();
+          }, 800);
+        };
         const protocol = bridge.protocol === null ? '' : ' · ' + t('protocol') + ' ' + String(bridge.protocol);
         const bridgeHint = bridge.status === 'ready' ? null
           : (bridge.status === 'mismatch' ? t('bridgeMismatch') : t('bridgeMissing')) + protocol;
@@ -2376,14 +2928,13 @@ window.__ModuleLoader__.load({
         const phaseLine = snapshot.phase === 'starting'
           ? t('starting')
           : snapshot.phase === 'loading'
-            ? (snapshot.restoring ? t('restoring') : t('loading'))
+            ? (snapshot.restoring ? t('restoring') : formatText(t('siteLoading'), site.name))
             : snapshot.phase === 'crashed'
               ? (snapshot.stopped ? t('crashedStopped') : t('crashed'))
               : failed
                 ? t('failed')
                 : t('placeholderHint');
         const showCard = snapshot.phase !== 'ready';
-        const dotState = snapshot.phase === 'ready' ? 'ok' : 'warn';
 
         const steps = [];
         if (snapshot.phase === 'idle' || snapshot.phase === 'starting') {
@@ -2402,8 +2953,8 @@ window.__ModuleLoader__.load({
           h('style', null, CSS),
           h('div', { className: 'aiwa-toolbar' },
             h('span', { className: 'aiwa-brand' },
-              h('span', { className: 'aiwa-dot', 'data-state': dotState }),
-              h('span', { className: 'aiwa-title' }, site.builtin ? t('title') : site.name),
+              h('span', { className: 'aiwa-dot', 'data-state': status, 'aria-hidden': 'true' }),
+              h('span', { className: 'aiwa-title' }, title),
             ),
             snapshot.notice ? h('span', { className: 'aiwa-notice' }, t(snapshot.notice)) : null,
             h('span', { className: 'aiwa-toast', 'data-tone': note ? note.tone : 'ok', role: 'status', 'aria-live': 'polite' },
@@ -2413,6 +2964,18 @@ window.__ModuleLoader__.load({
             h('button', { className: 'aiwa-btn', type: 'button', onClick: () => controller.openExternal() }, t('openExternal')),
             h('button', { className: 'aiwa-btn', type: 'button', onClick: onCopy }, t('copyLink')),
             h('button', { className: 'aiwa-btn aiwa-btn-danger', type: 'button', onClick: onClear }, t('clearLogin')),
+            h('span', { className: 'aiwa-toolbar-div', 'aria-hidden': 'true' }),
+            h('button', {
+              className: 'aiwa-btn',
+              type: 'button',
+              disabled: closeDisabled,
+              title: closeDisabled ? t('panelCloseDisabled') : t('panelCloseHint'),
+              'aria-label': closeDisabled ? t('panelCloseDisabled') : t('panelCloseHint'),
+              onClick: onClose,
+            },
+              h('span', { className: 'aiwa-close-text' }, t('panelClose')),
+              h('span', { className: 'aiwa-close-x', 'aria-hidden': 'true' }, '✕'),
+            ),
           ),
           h('div', { className: 'aiwa-viewport' },
             h('div', { className: 'aiwa-stage', ref: stageRef, 'aria-hidden': 'true' }),
@@ -2425,7 +2988,7 @@ window.__ModuleLoader__.load({
                   'aria-live': 'polite',
                 },
                   h('div', { className: 'aiwa-mark' }, h(SiteMark, { site, size: 34 })),
-                  h('div', { className: 'aiwa-placeholder-title' }, site.builtin ? t('placeholderTitle') : site.name),
+                  h('div', { className: 'aiwa-placeholder-title' }, title),
                   h('div', { className: 'aiwa-phase', 'data-tone': failed ? 'error' : 'busy' }, phaseLine),
                   steps.length
                     ? h('ol', { className: 'aiwa-steps' },
@@ -2473,25 +3036,499 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /** 站点管理面板：P3 先做只读列表，编辑/排序/图标在 P4 接入。 */
-    function ManagePanel({ t, controller }) {
-      const [sites, setSites] = useState(() => controller.listSites());
+    /** 图标选择器：简笔 8 个 / 文字 1–2 字 / 8 色 / 恢复官方图标。只在管理面板与设置页用（浮层安全）。 */
+    function IconPicker({ t, site, onPick, onClose }) {
+      const current = normalizeIcon(site && site.icon);
+      const view = resolveSiteIcon(site);
+      const [text, setText] = useState(current.kind === 'text' ? String(current.value || '') : '');
+      const color = current.color || view.color || ICON_COLORS[0].value;
+      const pickPreset = (preset) => onPick({ kind: 'preset', value: preset, color });
+      const pickColor = (value) => {
+        if (current.kind === 'preset' && ICON_PRESETS.indexOf(current.value) >= 0) {
+          onPick({ kind: 'preset', value: current.value, color: value });
+          return;
+        }
+        const chars = current.kind === 'text' && current.value
+          ? String(current.value).slice(0, 2)
+          : siteInitial(site && site.name);
+        onPick({ kind: 'text', value: chars, color: value });
+      };
+      const applyText = () => {
+        const value = String(text || '').trim().slice(0, 2);
+        if (!value) return;
+        onPick({ kind: 'text', value, color });
+      };
+      return h('div', { className: 'aiwa-picker' },
+        h('div', { className: 'aiwa-picker-row' },
+          h('span', { className: 'aiwa-picker-key' }, t('sitesIconPreset')),
+          ICON_PRESETS.map((preset) => h('button', {
+            key: preset,
+            className: 'aiwa-picker-tile',
+            type: 'button',
+            title: preset,
+            'aria-pressed': current.kind === 'preset' && current.value === preset ? 'true' : 'false',
+            onClick: () => pickPreset(preset),
+          }, h('span', {
+            className: 'aiwa-site-letter',
+            style: { width: '20px', height: '20px', background: color },
+          }, h(PresetGlyph, { name: preset, size: 13 })))),
+        ),
+        h('div', { className: 'aiwa-picker-row' },
+          h('span', { className: 'aiwa-picker-key' }, t('sitesIconText')),
+          h('input', {
+            className: 'aiwa-input',
+            style: { maxWidth: '80px' },
+            value: text,
+            maxLength: 2,
+            placeholder: siteInitial(site && site.name),
+            onChange: (event) => setText(event.target.value),
+            onBlur: applyText,
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') applyText();
+            },
+          }),
+          h('span', { className: 'aiwa-empty-hint' }, t('sitesIconTextHint')),
+        ),
+        h('div', { className: 'aiwa-picker-row' },
+          h('span', { className: 'aiwa-picker-key' }, t('sitesIconColor')),
+          ICON_COLORS.map((item) => h('button', {
+            key: item.id,
+            className: 'aiwa-swatch',
+            type: 'button',
+            style: { background: item.value },
+            title: item.id,
+            'aria-label': item.id,
+            'aria-pressed': String(item.value).toLowerCase() === String(color).toLowerCase() ? 'true' : 'false',
+            onClick: () => pickColor(item.value),
+          })),
+        ),
+        h('div', { className: 'aiwa-picker-row' },
+          h('span', { className: 'aiwa-icon-preview' }, h(SiteMark, { site, size: 20 }), t('sitesIcon')),
+          h('span', { className: 'aiwa-spacer' }),
+          h('button', {
+            className: 'aiwa-btn',
+            type: 'button',
+            onClick: () => onPick({ kind: 'favicon' }),
+          }, t('sitesIconReset')),
+          h('button', { className: 'aiwa-btn', type: 'button', onClick: onClose }, t('close')),
+        ),
+      );
+    }
+
+    /** 站点编辑器：管理面板（wide）与设置页（compact）共用，只写一份增删改逻辑。 */
+    function SitesEditor({ t, controller, compact }) {
+      const [rows, setRows] = useState(() => controller.siteRows());
+      const [form, setForm] = useState(null);
+      const [expanded, setExpanded] = useState(null);
+      const [iconFor, setIconFor] = useState(null);
+      const [confirmId, setConfirmId] = useState(null);
+      const [note, setNote] = useState(null);
+      const [busyId, setBusyId] = useState('');
+      const [keepAlive, setKeepAlive] = useState(() => readKeepAliveSetting() || 'all');
+      const [limit, setLimit] = useState(() => readKeepAliveLimit());
+      const confirmTimer = useRef(null);
+      const refresh = () => {
+        setRows(controller.siteRows());
+        setLimit(readKeepAliveLimit());
+      };
+
       useEffect(() => {
-        const refresh = () => setSites(controller.listSites());
         const unsubscribe = controller.host.subscribe(refresh);
+        // 快照时间/键数不进宿主状态，靠定时器补齐；1.5s 一次足够。
         const timer = setInterval(refresh, 1500);
         refresh();
         return () => {
           unsubscribe();
           clearInterval(timer);
+          if (confirmTimer.current) clearTimeout(confirmTimer.current);
         };
       }, [controller]);
 
+      useEffect(() => {
+        if (!note) return undefined;
+        const timer = setTimeout(() => setNote(null), note.tone === 'error' ? 3500 : 2600);
+        return () => clearTimeout(timer);
+      }, [note]);
+
+      const showNote = (text, tone) => setNote({ text, tone });
+      const reasonText = (reason) => {
+        const keys = {
+          invalidUrl: 'sitesUrlInvalid',
+          dupUrl: 'sitesUrlDup',
+          invalidName: 'sitesNameInvalid',
+          dupName: 'sitesNameDup',
+          limit: 'sitesLimit',
+          builtin: 'sitesBuiltin',
+          missing: 'sitesEmpty',
+        };
+        return t(keys[reason] || 'sitesUrlInvalid');
+      };
+
+      /** 两步删除：第一次点变红字，3 秒内再点才真删。 */
+      const askDelete = (row) => {
+        if (confirmId === row.site.id) {
+          if (confirmTimer.current) clearTimeout(confirmTimer.current);
+          confirmTimer.current = null;
+          setConfirmId(null);
+          const result = controller.dropSite(row.site.id);
+          if (result.ok) showNote(formatText(t('sitesDeleted'), row.site.name), 'ok');
+          else showNote(reasonText(result.reason), 'error');
+          refresh();
+          return;
+        }
+        setConfirmId(row.site.id);
+        if (confirmTimer.current) clearTimeout(confirmTimer.current);
+        confirmTimer.current = setTimeout(() => {
+          confirmTimer.current = null;
+          setConfirmId(null);
+        }, 3000);
+      };
+
+      const startAdd = () => {
+        if (rows.length >= SITES_LIMIT) {
+          showNote(t('sitesLimit'), 'error');
+          return;
+        }
+        setExpanded(null);
+        setIconFor(null);
+        setForm({ mode: 'add', id: '', name: '', url: '', error: null });
+      };
+
+      const startEdit = (row) => {
+        if (row.site.builtin) return;
+        setExpanded(null);
+        setIconFor(null);
+        setForm({ mode: 'edit', id: row.site.id, name: row.site.name, url: row.site.url, error: null });
+      };
+
+      const submitForm = () => {
+        if (!form) return;
+        const name = String(form.name || '').trim();
+        const url = String(form.url || '').trim();
+        const result = form.mode === 'add'
+          ? controller.createSite({ name, url })
+          : controller.patchSite(form.id, { name, url });
+        if (!result.ok) {
+          setForm(Object.assign({}, form, { error: reasonText(result.reason) }));
+          return;
+        }
+        setForm(null);
+        refresh();
+        if (result.snapshotCleared) showNote(t('sitesUrlChange'), 'ok');
+        else showNote(form.mode === 'add' ? formatText(t('sitesAdded'), name) : t('sitesSaved'), 'ok');
+      };
+
+      const toggleEnabled = (row) => {
+        const result = controller.patchSite(row.site.id, { enabled: row.site.enabled === false });
+        if (!result.ok) showNote(reasonText(result.reason), 'error');
+        refresh();
+      };
+
+      const move = (row, delta) => {
+        const result = controller.shiftSite(row.site.id, delta);
+        if (!result.ok) showNote(reasonText(result.reason), 'error');
+        refresh();
+      };
+
+      const pickIcon = (row, icon) => {
+        const result = controller.setSiteIcon(row.site.id, icon);
+        if (!result.ok) showNote(reasonText(result.reason), 'error');
+        refresh();
+      };
+
+      const saveSnapshot = async (row) => {
+        if (busyId) return;
+        setBusyId(row.site.id);
+        try {
+          const snapshot = await controller.saveSnapshotOf(row.site.id);
+          if (snapshot) showNote(t('settingsSavedOk'), 'ok');
+          else showNote(row.loaded ? t('settingsNeedSignin') : t('sitesHintNeedsPanel'), 'error');
+        } finally {
+          setBusyId('');
+          refresh();
+        }
+      };
+
+      const clearSnapshot = (row) => {
+        controller.clearSnapshotOf(row.site.id);
+        showNote(t('settingsCleared'), 'ok');
+        refresh();
+      };
+
+      const releasePage = (row) => {
+        controller.releaseSite(row.site.id);
+        refresh();
+      };
+
+      const changeKeepAlive = (value) => {
+        controller.setKeepAlive(value);
+        setKeepAlive(value);
+        refresh();
+      };
+
+      const snapshotText = (row) => snapshotLineText(t, row.snapshot);
+      const persistenceText = (row) => {
+        if (row.persistence === 'ok') return t('loginPersistOk');
+        if (row.persistence === 'no') return t('loginPersistNo');
+        return t('loginPersistUnknown');
+      };
+
+      const loadedCount = rows.filter((row) => row.loaded).length;
+      const atLimit = rows.length >= SITES_LIMIT;
+
+      const formNode = () => {
+        if (!form) return null;
+        return h('div', { className: 'aiwa-site-form' },
+          h('div', { className: 'aiwa-field' },
+            h('span', { className: 'aiwa-field-key' }, t('sitesName')),
+            h('input', {
+              className: 'aiwa-input',
+              value: form.name,
+              maxLength: SITE_NAME_MAX,
+              onChange: (event) => setForm(Object.assign({}, form, { name: event.target.value, error: null })),
+            }),
+          ),
+          h('div', { className: 'aiwa-field' },
+            h('span', { className: 'aiwa-field-key' }, t('sitesUrl')),
+            h('input', {
+              className: 'aiwa-input',
+              value: form.url,
+              placeholder: 'https://',
+              onChange: (event) => setForm(Object.assign({}, form, { url: event.target.value, error: null })),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') submitForm();
+              },
+            }),
+          ),
+          form.mode === 'edit' ? h('div', { className: 'aiwa-empty-hint' }, t('sitesUrlChange')) : null,
+          form.error ? h('div', { className: 'aiwa-sec-note', 'data-tone': 'error' }, form.error) : null,
+          h('div', { className: 'aiwa-form-actions' },
+            h('button', { className: 'aiwa-btn', type: 'button', onClick: () => setForm(null) }, t('sitesCancel')),
+            h('button', { className: 'aiwa-btn aiwa-btn-primary', type: 'button', onClick: submitForm }, t('sitesSave')),
+          ),
+        );
+      };
+
+      const detailNode = (row) => {
+        const site = row.site;
+        const tone = row.persistence === 'ok' ? 'ok' : row.persistence === 'no' ? 'warn' : undefined;
+        return h('div', { className: 'aiwa-site-detail' },
+          h('span', { className: 'aiwa-site-detail-key' }, t('sitesUrl')),
+          h('span', { className: 'aiwa-site-detail-val' }, site.url),
+          h('span', { className: 'aiwa-site-detail-key' }, t('sitesHint')),
+          h('span', { className: 'aiwa-site-detail-val' }, t(row.hints === 'preset' ? 'sitesHintPreset' : 'sitesHintGeneric')),
+          h('span', { className: 'aiwa-site-detail-key' }, t('settingsSnapshot')),
+          h('span', { className: 'aiwa-site-detail-val' }, snapshotText(row)),
+          h('span', { className: 'aiwa-site-detail-key' }, t('settingsLoginPersist')),
+          h('span', { className: 'aiwa-site-detail-val' }, h('span', { className: 'aiwa-pill', 'data-tone': tone }, persistenceText(row))),
+          h('div', { className: 'aiwa-site-detail-actions' },
+            h('button', {
+              className: 'aiwa-btn',
+              type: 'button',
+              onClick: () => copyText(site.url).then((ok) => showNote(ok ? t('copied') : t('copiedFailed'), ok ? 'ok' : 'error')),
+            }, t('settingsCopy')),
+            h('button', {
+              className: 'aiwa-btn aiwa-btn-primary',
+              type: 'button',
+              disabled: !row.loaded || busyId === site.id,
+              title: row.loaded ? '' : t('sitesHintNeedsPanel'),
+              onClick: () => saveSnapshot(row),
+            }, t('settingsSaveNow')),
+            h('button', {
+              className: 'aiwa-btn aiwa-btn-danger',
+              type: 'button',
+              disabled: !row.snapshot,
+              onClick: () => clearSnapshot(row),
+            }, t('settingsClear')),
+            h('button', {
+              className: 'aiwa-btn',
+              type: 'button',
+              disabled: !row.loaded,
+              onClick: () => releasePage(row),
+            }, t('sitesRelease')),
+          ),
+        );
+      };
+
+      const snapshotBlock = h('div', { className: 'aiwa-block' },
+        h('div', { className: 'aiwa-block-head' },
+          h('span', { className: 'aiwa-block-title' }, t('settingsSnapshot')),
+        ),
+        rows.map((row) => h('div', { className: 'aiwa-snap-row', key: row.site.id },
+          h('span', { className: 'aiwa-snap-name' }, row.site.name),
+          h('span', {
+            className: 'aiwa-pill',
+            'data-tone': !row.snapshot ? 'warn' : row.snapshot.stale ? 'error' : 'ok',
+          }, !row.snapshot ? t('settingsStatusMissing') : row.snapshot.stale ? t('settingsStatusStale') : t('settingsStatusSaved')),
+          h('span', { className: 'aiwa-snap-meta' }, snapshotMetaText(t, row.snapshot)),
+          h('button', {
+            className: 'aiwa-mini-btn',
+            type: 'button',
+            disabled: !row.loaded || busyId === row.site.id,
+            title: row.loaded ? '' : t('sitesHintNeedsPanel'),
+            onClick: () => saveSnapshot(row),
+          }, t('settingsSaveNow')),
+          h('button', {
+            className: 'aiwa-mini-btn',
+            type: 'button',
+            disabled: !row.snapshot,
+            onClick: () => clearSnapshot(row),
+          }, t('settingsClear')),
+          h('button', {
+            className: 'aiwa-mini-btn',
+            type: 'button',
+            disabled: !row.loaded,
+            onClick: () => releasePage(row),
+          }, t('sitesRelease')),
+        )),
+      );
+
+      const keepAliveBlock = h('div', { className: 'aiwa-block' },
+        h('div', { className: 'aiwa-block-head' },
+          h('span', { className: 'aiwa-block-title' }, t('sitesKeepAlive')),
+          h('select', {
+            className: 'aiwa-select',
+            value: keepAlive,
+            onChange: (event) => changeKeepAlive(event.target.value),
+          },
+            h('option', { value: 'all' }, t('sitesKeepAliveAll')),
+            h('option', { value: '2' }, t('sitesKeepAliveTwo')),
+            h('option', { value: '1' }, t('sitesKeepAliveOne')),
+          ),
+          h('span', { className: 'aiwa-spacer' }),
+          h('button', {
+            className: 'aiwa-btn',
+            type: 'button',
+            disabled: !loadedCount,
+            onClick: () => {
+              controller.releaseAllSites();
+              refresh();
+            },
+          }, t('sitesReleaseAll')),
+        ),
+        h('div', { className: 'aiwa-empty-hint' }, formatText(t('sitesLoaded'), loadedCount)),
+        h('div', { className: 'aiwa-empty-hint' }, limit ? formatText(t('sitesKeepAliveLimited'), limit) : t('sitesKeepAliveAllNow')),
+        loadedCount >= 6 ? h('div', { className: 'aiwa-empty-hint' }, formatText(t('sitesLoadedHint'), loadedCount)) : null,
+        h('div', { className: 'aiwa-empty-hint' }, t('sitesKeepAliveNote')),
+      );
+
+      return h('div', { className: 'aiwa-editor', 'data-compact': compact ? 'true' : 'false' },
+        h('div', { className: 'aiwa-editor-head' },
+          compact ? null : h('span', { className: 'aiwa-editor-title' }, t('sites')),
+          h('span', { className: 'aiwa-spacer' }),
+          h('button', {
+            className: 'aiwa-btn',
+            type: 'button',
+            disabled: atLimit,
+            title: atLimit ? t('sitesLimit') : t('sitesAdd'),
+            onClick: startAdd,
+          }, t('sitesAdd')),
+        ),
+        note
+          ? h('div', { className: 'aiwa-sec-note', 'data-tone': note.tone, role: 'status', 'aria-live': 'polite' }, note.text)
+          : null,
+        rows.length
+          ? h('ul', { className: 'aiwa-site-list' },
+            rows.map((row, index) => {
+              const site = row.site;
+              const builtin = site.builtin === true;
+              const enabled = site.enabled !== false;
+              const isConfirm = confirmId === site.id;
+              return h('li', {
+                key: site.id,
+                className: 'aiwa-site-row',
+                'data-enabled': enabled ? 'true' : 'false',
+              },
+                h('div', { className: 'aiwa-site-main' },
+                  h('span', { className: 'aiwa-site-order' }, String(index + 1)),
+                  h('button', {
+                    className: 'aiwa-site-icon-btn',
+                    type: 'button',
+                    title: t('sitesIcon'),
+                    'aria-label': t('sitesIcon'),
+                    onClick: () => {
+                      setIconFor(iconFor === site.id ? null : site.id);
+                      setForm(null);
+                    },
+                  }, h(SiteMark, { site, size: 20 })),
+                  h('div', { className: 'aiwa-site-id' },
+                    h('span', { className: 'aiwa-site-name' },
+                      h('span', { className: 'aiwa-site-name-text' }, site.name),
+                      builtin ? h('span', { className: 'aiwa-pill' }, t('sitesBuiltin')) : null,
+                    ),
+                    h('span', { className: 'aiwa-site-host' }, row.host || site.url),
+                  ),
+                  h('button', {
+                    className: 'aiwa-toggle',
+                    type: 'button',
+                    role: 'switch',
+                    'aria-checked': enabled ? 'true' : 'false',
+                    'aria-label': t(enabled ? 'sitesEnabled' : 'sitesDisabled'),
+                    title: t(enabled ? 'sitesEnabled' : 'sitesDisabled'),
+                    onClick: () => toggleEnabled(row),
+                  }),
+                  h('button', {
+                    className: 'aiwa-mini-btn',
+                    type: 'button',
+                    disabled: index === 0,
+                    title: t('sitesMoveUp'),
+                    'aria-label': t('sitesMoveUp'),
+                    onClick: () => move(row, -1),
+                  }, '↑'),
+                  h('button', {
+                    className: 'aiwa-mini-btn',
+                    type: 'button',
+                    disabled: index === rows.length - 1,
+                    title: t('sitesMoveDown'),
+                    'aria-label': t('sitesMoveDown'),
+                    onClick: () => move(row, 1),
+                  }, '↓'),
+                  builtin ? null : h('button', {
+                    className: 'aiwa-mini-btn',
+                    type: 'button',
+                    onClick: () => startEdit(row),
+                  }, t('sitesEdit')),
+                  builtin ? null : h('button', {
+                    className: isConfirm ? 'aiwa-mini-btn aiwa-mini-danger' : 'aiwa-mini-btn',
+                    type: 'button',
+                    onClick: () => askDelete(row),
+                  }, isConfirm ? t('sitesDeleteConfirm') : t('sitesDelete')),
+                  h('button', {
+                    className: 'aiwa-mini-btn',
+                    type: 'button',
+                    'aria-expanded': expanded === site.id ? 'true' : 'false',
+                    title: t('sitesDetails'),
+                    'aria-label': t('sitesDetails'),
+                    onClick: () => setExpanded(expanded === site.id ? null : site.id),
+                  }, expanded === site.id ? '⌃' : '⌄'),
+                ),
+                expanded === site.id ? detailNode(row) : null,
+                iconFor === site.id
+                  ? h(IconPicker, {
+                    t,
+                    site,
+                    onPick: (icon) => pickIcon(row, icon),
+                    onClose: () => setIconFor(null),
+                  })
+                  : null,
+                form && form.mode === 'edit' && form.id === site.id ? formNode() : null,
+              );
+            }),
+          )
+          : h('div', { className: 'aiwa-editor-empty' }, t('sitesEmpty')),
+        form && form.mode === 'add' ? formNode() : null,
+        compact ? null : snapshotBlock,
+        compact ? null : keepAliveBlock,
+      );
+    }
+
+    /** 站点管理面板：编辑器 + 登录快照块 + 保活块；「完成」回会话。 */
+    function ManagePanel({ t, controller }) {
       return h('div', { className: 'aiwa-root' },
         h('style', null, CSS),
         h('div', { className: 'aiwa-toolbar' },
           h('span', { className: 'aiwa-brand' },
-            h('span', { className: 'aiwa-dot', 'data-state': 'ok' }),
+            h('span', { className: 'aiwa-dot', 'data-state': 'idle' }),
             h('span', { className: 'aiwa-title' }, t('manageTitle')),
           ),
           h('span', { className: 'aiwa-spacer' }),
@@ -2499,22 +3536,10 @@ window.__ModuleLoader__.load({
             className: 'aiwa-btn',
             type: 'button',
             onClick: () => controller.selectConversation(),
-          }, t('close')),
+          }, t('sitesDone')),
         ),
         h('div', { className: 'aiwa-manage' },
-          h('ul', { className: 'aiwa-manage-list' },
-            sites.map((site) => h('li', {
-              key: site.id,
-              className: 'aiwa-manage-row',
-              'data-enabled': site.enabled === false ? 'false' : 'true',
-            },
-              h(SiteMark, { site, size: 20 }),
-              h('span', { className: 'aiwa-manage-name' }, site.name),
-              h('span', { className: 'aiwa-manage-host' }, normalizeSiteUrl(site.url).host || site.url),
-              h('span', { className: 'aiwa-pill', 'data-tone': site.enabled === false ? 'warn' : 'ok' },
-                t(site.enabled === false ? 'siteOff' : 'siteOn')),
-            )),
-          ),
+          h(SitesEditor, { t, controller }),
         ),
       );
     }
@@ -2541,28 +3566,40 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /** 快照 meta 文案：时间 · 键数 · cookie 数（状态由旁边的 pill 表达）。 */
+    function snapshotMetaText(t, snapshot) {
+      if (!snapshot) return t('sitesSnapshotEmpty');
+      return (snapshot.savedAt ? formatStamp(snapshot.savedAt) : '—') + ' · '
+        + formatText(t('sitesSnapshotMeta'), snapshot.keys, snapshot.cookies);
+    }
+
+    /** 快照一行的文案：状态 · 时间 · 键数 · cookie 数（只有计数，不含任何值）。 */
+    function snapshotLineText(t, snapshot) {
+      if (!snapshot) return t('sitesSnapshotEmpty');
+      const status = snapshot.stale ? t('settingsStatusStale') : t('settingsStatusSaved');
+      return status + ' · ' + snapshotMetaText(t, snapshot);
+    }
+
     /**
-     * 设置页（`settings.section`）：URL、登录快照状态、立即保存、清除登录。
-     * 只读 localStorage 与宿主状态，不碰 lease；面板没打开时保存会给出明确原因。
+     * 设置页（`settings.section`）：站点卡（compact 编辑器）、分站登录快照、桌面桥、诊断。
+     * 只读 localStorage 与宿主状态；「立即保存」按站进行，不碰其它站的 lease。
      */
-    function SettingsSection({ t, controller, openPanel, close }) {
-      const [hostState, setHostState] = useState(() => controller.host.getState());
-      const [info, setInfo] = useState(() => controller.snapshotInfo());
+    function SettingsSection({ t, controller, openPanel, openManager, close }) {
+      const [rows, setRows] = useState(() => controller.siteRows());
       const [diag, setDiag] = useState(() => controller.diagnostics());
       const [entries, setEntries] = useState(() => controller.logs(LOG_SHOW));
-      const [busy, setBusy] = useState(false);
+      const [busyId, setBusyId] = useState('');
       const [note, setNote] = useState(null);
       const bridge = useMemo(readBridge, []);
 
       useEffect(() => {
         const refresh = () => {
-          setHostState(controller.host.getState());
-          setInfo(controller.snapshotInfo());
+          setRows(controller.siteRows());
           setDiag(controller.diagnostics());
           setEntries(controller.logs(LOG_SHOW));
         };
         const unsubscribe = controller.host.subscribe(refresh);
-        // 日志不进 host 状态，靠定时器刷新；设置页打开时 1.5s 一次足够。
+        // 快照时间/键数不进宿主状态，靠定时器刷新；设置页打开时 1.5s 一次足够。
         const timer = setInterval(refresh, 1500);
         window.addEventListener('focus', refresh);
         refresh();
@@ -2585,28 +3622,25 @@ window.__ModuleLoader__.load({
         if (typeof openPanel === 'function') openPanel();
         if (typeof close === 'function') close();
       };
-      const onCopy = () => {
-        copyText((info && info.url) || SITE_URL).then((ok) => showNote(ok ? t('copied') : t('copiedFailed'), ok ? 'ok' : 'error'));
+      const onOpenManager = () => {
+        if (typeof openManager === 'function') openManager();
+        if (typeof close === 'function') close();
       };
-      const onSave = async () => {
-        if (busy) return;
-        setBusy(true);
+      const onSaveOf = async (row) => {
+        if (busyId) return;
+        setBusyId(row.site.id);
         try {
-          const result = await controller.saveSnapshot();
-          setHostState(controller.host.getState());
-          setInfo(controller.snapshotInfo());
-          showNote(result.ok
-            ? t('settingsSavedOk')
-            : result.reason === 'signin' ? t('settingsNeedSignin') : t('settingsPanelClosed'),
-          result.ok ? 'ok' : 'error');
+          const snapshot = await controller.saveSnapshotOf(row.site.id);
+          if (snapshot) showNote(t('settingsSavedOk'), 'ok');
+          else showNote(row.loaded ? t('settingsNeedSignin') : t('sitesHintNeedsPanel'), 'error');
         } finally {
-          setBusy(false);
+          setBusyId('');
+          setRows(controller.siteRows());
         }
       };
-      const onClear = () => {
-        controller.clearLogin();
-        setHostState(controller.host.getState());
-        setInfo(controller.snapshotInfo());
+      const onClearOf = (row) => {
+        controller.clearSnapshotOf(row.site.id);
+        setRows(controller.siteRows());
         showNote(t('settingsCleared'), 'ok');
       };
       const onCopyDiag = () => {
@@ -2618,8 +3652,6 @@ window.__ModuleLoader__.load({
         showNote(t('diagCleared'), 'ok');
       };
 
-      const statusTone = !info ? 'warn' : info.stale ? 'error' : 'ok';
-      const statusText = !info ? t('settingsStatusMissing') : info.stale ? t('settingsStatusStale') : t('settingsStatusSaved');
       const diagTone = diag.phase === 'ready' && !diag.stale && !diag.stopped ? 'ok'
         : (diag.stopped || diag.phase === 'failed' || diag.phase === 'unavailable') ? 'error' : 'warn';
       const diagSnapshotText = (!diag.hasSnapshot ? t('settingsStatusMissing')
@@ -2627,7 +3659,10 @@ window.__ModuleLoader__.load({
       const bridgeText = (bridge.status === 'ready' ? t('settingsBridgeOk')
         : bridge.status === 'mismatch' ? t('bridgeMismatch') : t('settingsBridgeDown'))
         + (bridge.protocol === null ? '' : ' · ' + t('protocol') + ' ' + String(bridge.protocol));
-      const ready = hostState.phase === 'ready';
+      const activeRow = rows.find((row) => row.site.id === diag.activeSite) || null;
+      const activeText = diag.activeSite
+        ? (activeRow ? activeRow.site.name + ' · ' + diag.activeSite : diag.activeSite)
+        : '—';
 
       const row = (key, value, mono) => h('div', { className: 'aiwa-sec-row', key },
         h('span', { className: 'aiwa-sec-key' }, key),
@@ -2637,8 +3672,8 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'aiwa-sec' },
         h('style', null, CSS),
         h('div', { className: 'aiwa-sec-head' },
-          h('div', { className: 'aiwa-sec-title' }, t('settingsTitle')),
-          h('div', { className: 'aiwa-sec-desc' }, t('settingsDesc')),
+          h('div', { className: 'aiwa-sec-title' }, t('appName')),
+          h('div', { className: 'aiwa-sec-desc' }, t('appDesc')),
         ),
         h('div', {
           className: 'aiwa-sec-note',
@@ -2657,39 +3692,40 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'aiwa-sec-card' },
           h('div', { className: 'aiwa-sec-card-head' },
-            h('span', { className: 'aiwa-sec-card-title' }, t('settingsSite')),
+            h('span', { className: 'aiwa-sec-card-title' }, t('sites')),
             h('span', { className: 'aiwa-spacer' }),
-            h('button', { className: 'aiwa-btn', type: 'button', onClick: onCopy }, t('settingsCopy')),
+            h('button', { className: 'aiwa-btn', type: 'button', onClick: onOpenManager }, t('sitesOpenManager')),
           ),
-          row(t('settingsUrl'), (info && info.url) || SITE_URL, true),
+          h(SitesEditor, { t, controller, compact: true }),
         ),
         h('div', { className: 'aiwa-sec-card' },
           h('div', { className: 'aiwa-sec-card-head' },
             h('span', { className: 'aiwa-sec-card-title' }, t('settingsSnapshot')),
-            h('span', { className: 'aiwa-spacer' }),
-            h('span', { className: 'aiwa-pill', 'data-tone': statusTone }, statusText),
           ),
-          row(t('settingsSavedAt'), info ? (info.savedAt ? formatTime(info.savedAt) : '—') : '—'),
-          info ? row(t('settingsKeys'), String(info.keys)) : null,
-          info ? row(t('settingsCookie'), String(info.cookies)) : null,
-          info ? row(t('settingsSize'), formatSize(info.size)) : null,
-          info ? row(t('settingsSkipped'), String(info.skipped)) : null,
-          info ? row(t('settingsTruncated'), info.truncated ? t('yes') : t('no')) : null,
-          h('div', { className: 'aiwa-sec-actions' },
-            h('button', {
-              className: 'aiwa-btn aiwa-btn-primary',
-              type: 'button',
-              disabled: busy || !ready,
-              onClick: onSave,
-            }, t('settingsSaveNow')),
-            h('button', {
-              className: 'aiwa-btn aiwa-btn-danger',
-              type: 'button',
-              disabled: busy || !info,
-              onClick: onClear,
-            }, t('settingsClear')),
-          ),
-          !ready ? h('div', { className: 'aiwa-sec-note' }, t('settingsPanelHint')) : null,
+          rows.length
+            ? rows.map((item) => h('div', { className: 'aiwa-snap-row', key: item.site.id },
+              h('span', { className: 'aiwa-snap-name' }, item.site.name),
+              h('span', {
+                className: 'aiwa-pill',
+                'data-tone': !item.snapshot ? 'warn' : item.snapshot.stale ? 'error' : 'ok',
+              }, !item.snapshot ? t('settingsStatusMissing')
+                : item.snapshot.stale ? t('settingsStatusStale') : t('settingsStatusSaved')),
+              h('span', { className: 'aiwa-snap-meta' }, snapshotMetaText(t, item.snapshot)),
+              h('button', {
+                className: 'aiwa-mini-btn',
+                type: 'button',
+                disabled: !item.loaded || busyId === item.site.id,
+                title: item.loaded ? '' : t('sitesHintNeedsPanel'),
+                onClick: () => onSaveOf(item),
+              }, t('settingsSaveNow')),
+              h('button', {
+                className: 'aiwa-mini-btn',
+                type: 'button',
+                disabled: !item.snapshot,
+                onClick: () => onClearOf(item),
+              }, t('settingsClear')),
+            ))
+            : h('div', { className: 'aiwa-sec-note' }, t('sitesEmpty')),
         ),
         h('div', { className: 'aiwa-sec-card' },
           h('div', { className: 'aiwa-sec-card-head' },
@@ -2704,6 +3740,8 @@ window.__ModuleLoader__.load({
             h('span', { className: 'aiwa-spacer' }),
             h('span', { className: 'aiwa-pill', 'data-tone': diagTone }, diag.phase),
           ),
+          row(t('diagSite'), activeText),
+          row(t('diagLoaded'), String(diag.loaded || 0)),
           row(t('diagLease'), diag.lease || '—', true),
           row(t('diagHost'), diag.host || '—', true),
           row(t('diagBackfill'), diag.backfill + (diag.stopped ? ' · stopped' : '')),
@@ -2740,6 +3778,8 @@ window.__ModuleLoader__.load({
             h('li', null, t('settingsLimit2')),
             h('li', null, t('settingsLimit3')),
             h('li', null, t('settingsLimit4')),
+            h('li', null, t('settingsLimitMulti1')),
+            h('li', null, t('settingsLimitMulti2')),
           ),
         ),
       );
@@ -2747,9 +3787,9 @@ window.__ModuleLoader__.load({
 
     /** 工具栏与宿主共用的控制器：会话管理器在 apply 时创建一次，随插件生命周期释放。 */
     function createController() {
-      const host = createHostManager();
-      return {
-        host,
+      let host = null;
+      const controller = {
+        host: null,
         /** 当前站点 id（面板与设置页都按它取状态与快照）。 */
         activeSite() {
           return host.activeSite();
@@ -2757,6 +3797,18 @@ window.__ModuleLoader__.load({
         /** 站点表（设置页与管理面板共用）。 */
         listSites() {
           return readSites().sites;
+        },
+        /** 编辑器一行：站点定义 + 主机 + 状态点 + 是否已加载 + 快照摘要 + 登录能力。 */
+        siteRows() {
+          return readSites().sites.map((site) => ({
+            site,
+            host: normalizeSiteUrl(site.url).host || '',
+            status: host.statusOf(site.id),
+            loaded: host.isLoaded(site.id),
+            snapshot: snapshotSummaryOf(site.id),
+            persistence: loginPersistenceOf(site),
+            hints: loginHintKindOf(site),
+          }));
         },
         /** 增站：写表并同步左栏/面板注册。 */
         createSite(input) {
@@ -2778,6 +3830,35 @@ window.__ModuleLoader__.load({
           }
           return result;
         },
+        /** 改图标：写表并重注册左栏/面板，让新图标立即生效。 */
+        setSiteIcon(siteId, icon) {
+          const result = updateSite(readSites(), siteId, { icon });
+          if (result.ok) {
+            writeSites(result.table);
+            this.syncSites();
+          }
+          return result;
+        },
+        /**
+         * favicon 到达：只写站点表；用户显式设置的图标优先（不覆盖 preset/text）。
+         * 同时原地更新闭包里的站点对象，避免为一个图标重注册左栏行。
+         */
+        rememberFavicon(siteRef, url) {
+          const href = pickFavicon(url);
+          if (!href || !siteRef || !siteRef.id) return false;
+          const current = readSites().sites.find((site) => site.id === siteRef.id);
+          if (!current) return false;
+          const icon = normalizeIcon(current.icon);
+          if (icon.kind !== 'favicon') return false;
+          if (icon.value === href) return false;
+          const result = updateSite(readSites(), current.id, { icon: { kind: 'favicon', value: href } });
+          if (!result.ok) return false;
+          writeSites(result.table);
+          const saved = result.table.sites.find((site) => site.id === current.id);
+          siteRef.icon = saved ? saved.icon : { kind: 'favicon', value: href };
+          log('log', '[aiwa] favicon captured; site=%s', current.id);
+          return true;
+        },
         /** 删站：写表、释放页面、清快照并同步（顺序保证面板卸载时不会再把快照写回来）。 */
         dropSite(siteId) {
           const result = removeSite(readSites(), siteId);
@@ -2798,40 +3879,34 @@ window.__ModuleLoader__.load({
           }
           return result;
         },
+        /** 保活设置（显式值或 ''）与生效上限（0 不限）。 */
+        keepAliveSetting() {
+          return readKeepAliveSetting();
+        },
+        keepAliveLimit() {
+          return readKeepAliveLimit();
+        },
+        setKeepAlive(value) {
+          return host.setKeepAlive(value);
+        },
+        /** 释放单个/全部站点的页面（登录快照保留）。 */
+        releaseSite(siteId) {
+          return host.release(siteId);
+        },
+        releaseAllSites() {
+          host.releaseAll();
+        },
+        /** 指定站点的立即保存；未加载/未登录时返回 null，原因由调用方按 loaded 判定。 */
+        saveSnapshotOf(siteId) {
+          return host.collectSnapshotOf(siteId);
+        },
+        clearSnapshotOf(siteId) {
+          host.clearSiteSnapshot(siteId);
+        },
         /** 由 apply 注入：重建左栏行与每站面板注册。 */
         syncSites() {},
         /** 由 apply 注入：切回会话面板。 */
         selectConversation() {},
-        /** 设置页只读的快照摘要；不返回任何值，只有键数/条数/时间/标记。 */
-        snapshotInfo() {
-          const site = readSnapshotOf(host.activeSite());
-          if (!site) return null;
-          let size = 0;
-          try {
-            const raw = localStorage.getItem(SNAPSHOT_KEY);
-            size = raw ? raw.length : 0;
-          } catch (error) {
-            size = 0;
-          }
-          const stored = site.localStorage && typeof site.localStorage === 'object' ? site.localStorage : {};
-          const cookie = typeof site.cookie === 'string' ? site.cookie : '';
-          return {
-            savedAt: typeof site.savedAt === 'number' ? site.savedAt : 0,
-            url: typeof site.url === 'string' && site.url ? site.url : SITE_URL,
-            stale: site.stale === true,
-            keys: Object.keys(stored).length,
-            cookies: countCookies(cookie),
-            size,
-            skipped: typeof site.skipped === 'number' ? site.skipped : 0,
-            truncated: site.truncated === true,
-          };
-        },
-        /** 立即采集；失败时给出原因，供设置页写清「为什么没保存」。 */
-        async saveSnapshot() {
-          const site = await host.collectSnapshot();
-          if (site) return { ok: true, reason: null };
-          return { ok: false, reason: host.getState().phase === 'ready' ? 'signin' : 'closed' };
-        },
         /** 设置页诊断卡：状态摘要 + 最近日志；两者都只读。 */
         diagnostics() {
           return host.diagnostics();
@@ -2853,6 +3928,9 @@ window.__ModuleLoader__.load({
           host.openExternal();
         },
       };
+      host = createHostManager({ onFavicon: (site, url) => controller.rememberFavicon(site, url) });
+      controller.host = host;
+      return controller;
     }
 
     return {
@@ -2868,6 +3946,20 @@ window.__ModuleLoader__.load({
         buildInjectScript,
         LOGIN_HINTS,
         siteLoginHints,
+        loginHintKindOf,
+        loginPersistenceOf,
+        LOGIN_PERSISTENCE,
+        ICON_PRESETS,
+        ICON_COLORS,
+        normalizeIcon,
+        resolveSiteIcon,
+        pickFavicon,
+        formatText,
+        siteInitial,
+        siteHue,
+        normalizeKeepAliveSetting,
+        readKeepAliveSetting,
+        writeKeepAliveSetting,
         SITE_TABLE_VERSION,
         SITE_NAME_MAX,
         SITES_LIMIT,
@@ -2897,9 +3989,11 @@ window.__ModuleLoader__.load({
         formatLog,
         formatClock,
         formatTime,
+        formatStamp,
         formatSize,
         countCookies,
         probeVerdict,
+        snapshotHasTokenKey,
         needsProbeRetry,
         decideCrashRestart,
         shouldStart,
@@ -2951,7 +4045,13 @@ window.__ModuleLoader__.load({
         /** 每站一份注册：左栏行 + 主面板；disposer 存起来供停用/删除时注销。 */
         function registerSite(site) {
           const panelId = panelIdOf(site.id);
-          const entry = { panelId, name: site.name, order: site.order };
+          const entry = {
+            panelId,
+            site,
+            name: site.name,
+            order: site.order,
+            icon: JSON.stringify(normalizeIcon(site.icon)),
+          };
           entry.sidebar = ctx.effect(() => ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist',
             id: panelId,
@@ -3038,9 +4138,17 @@ window.__ModuleLoader__.load({
           }
           for (const site of sites) {
             const entry = registered.get(site.id);
+            const icon = JSON.stringify(normalizeIcon(site.icon));
             if (entry && (entry.name !== site.name || entry.order !== site.order)) {
-              // 改名/换序只需重注册，不动选中态。
+              // 改名/换序需要重注册（标签与排序由宿主投影）；换图标不需要。
               unregisterSite(site.id, false);
+            }
+            const current = registered.get(site.id);
+            if (current && current.icon !== icon) {
+              // 只换图标：原地更新闭包里的站点对象，避免重注册正在查看的面板。
+              current.icon = icon;
+              current.site.icon = normalizeIcon(site.icon);
+              controller.host.notify();
             }
             if (!registered.has(site.id)) registered.set(site.id, registerSite(site));
           }
@@ -3082,13 +4190,15 @@ window.__ModuleLoader__.load({
           }
         };
 
+        const openManager = () => openPanelById(MANAGE_PANEL_ID);
+
         ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: NS,
           order: 55,
-          label: () => t('settingsNav'),
+          label: () => t('appName'),
           locale: NS,
-          inject: () => ({ controller, openPanel }),
+          inject: () => ({ controller, openPanel, openManager }),
         }, SettingsSection)), 'aiwa: settings section');
 
         // dsh 0.2.2 起有独立的导航图标位；宿主不声明该槽时 inject 只是等待，不报错。
