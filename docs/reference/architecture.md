@@ -107,7 +107,8 @@
 - 桥是内部 API（`protocolVersion: 1`），DSH 升级可能变化 → 必须 try/catch + 降级提示，并在升级后回归。
 - Turnstile / 站点风控可能拒绝 Electron 环境 → 备选 `webview.setUserAgent(纯 Chrome UA)`（有 client hints 等副作用，仅失败时启用）。
 - 回填可能因 token 失效导致连环 reload → 每 lease 只回填一次 + stale 标记 + 宽松快照例外。
-- 多 guest 常驻内存：实测 2 站增量约 0.40 GB/站（重站更高）→ 保活降档 / 手动释放 / ≥6 站灰字提示；P6 补 2 站与 4 站常驻数据。
+- 多 guest 常驻内存（P6 实测）：冷启动 0 页面 1.60 GB → 两站常驻 2.28 GB（增量约 0.34 GB/站；重站更高）→ 保活降档 / 手动释放 / ≥6 站灰字提示；4 站未实测（线性估算约 2.9 GB）。
+- 免登录不成立是站点属性、不是缺陷：千问与 Gemini 冷启动后仍需登录（缺的状态疑似在 HttpOnly cookie / IndexedDB）；按站点标注「未知/不可用」，不写成统一承诺。插件内的解决尝试（cookie 属性保真、IndexedDB 快照、登录态探测）见 `plans/05` P6.5；**受浏览器安全模型限制，HttpOnly cookie 在插件内不可读写**。
 - 动态注册/注销左栏行与主面板：运行时增删已真机验证干净，但宿主将来改投影时机可能引入残留 → `syncSites()` 是唯一收敛点，新增/移除/改名/换序都走它。
 - guest 权限全拒：下载、麦克风/摄像头、通知、`navigator.clipboard.readText`、站点 `alert/confirm` 不可用。
 - 快照为明文 token，存于本机页面 localStorage；同域其他插件理论上可读 → 设置页提供清除。
@@ -118,7 +119,8 @@
 
 ## 未决问题
 
-- 重启后多站免登录（冷启动实测）→ `plans/05` P6。
-- 千问「免登录」标注从「未知」改为「可用/不可用」→ 依赖 P6 结论。
+- 千问/Gemini 这类站点能否在插件内免登录 → P6.5（cookie 保真 / IndexedDB 快照 / 登录态探测；不改 DSH、不依赖外部操作）。
+- 4 站常驻内存实测（P6 只测到 2 站；避免往用户站点表塞测试站）。
+- 崩溃重建 / 登录回填的单站回归复跑（P6 窗口无调试端口，无法注入 `Page.crash`）。
 - 单文件拆分能力（宿主 `exports["./client"]` 单入口）→ D12。
 - 图标右键菜单（需要扩展宿主 `contextMenu` 的 target family）→ V2.1 候选。

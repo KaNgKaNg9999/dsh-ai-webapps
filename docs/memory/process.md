@@ -3,6 +3,19 @@
 > 格式：倒序，最新在最上；新条目插到本说明块紧下方。每条 ≤5 行：日期 ｜ 批次 ｜ 主题，加 2–3 条要点（完成/文件/设计变更/下一步）。
 > 会话结束协议追加，跨会话续接的唯一进度源。条数 >25 时，第 26 条及更早的整段剪切至 `process-archive.md` 顶部。
 
+## 2026-11-27 ｜ 计划05 ｜ P6 收口 + P6.5 立项（免登录增强，下会话开工）
+- 用户口径：需求全部收在插件内、**可安装即用**——不改 DSH、不改桥协议、不用调试端口/外部程序/外部浏览器/OS 存储/手工配置；唯一人工动作是「站点面板里登录一次」。据此撤回所有改 DSH 的方案。
+- 千问标注按用户要求**不用「不可用」**：`LOGIN_PERSISTENCE.tongyi` 保持 `unknown`；冷启动现象（21 cookie + 30 键已回填、仍要求登录）写成「缺的状态疑似 HttpOnly cookie / IndexedDB」。
+- 新增 `plans/05` **P6.5** 清单：A 落点对照实验 → B cookie 属性保真（Cookie Store API）→ C IndexedDB 快照/回填（仅 A 证明有效才做）→ D 回填时序 → E 登录态探测 → F 容量清理 UI → G 兜底文案
+- 只读排查结论：DSH 分区是 `dsh-sidebar-browser-${randomUUID()}`（无 persist、Partitions 空目录）、桥无 cookie API、插件 Host 在独立 Node 进程无 Electron session → HttpOnly 在插件内不可读写
+- 下一步：下个会话从 P6.5-A 开始；P7 发布 `1.1.0` 排在其后
+
+## 2026-11-27 ｜ 计划05 ｜ P6 冷启动验收（◐）
+- 环境：用户正常启动（无 9222），全程桌面+诊断卡取证；数据保持（DeepSeek→千问、均启用、图标在、保活默认），启动停会话不抢占面板
+- 免登录：DeepSeek ✅（欢迎回来 + 回填 validated）；千问 ◐（可读存储已回填，仍显示登录，缺的状态疑似 HttpOnly/IDB）→ 标注保持「未知」，转入 P6.5
+- 切走再切回不重载；诊断多站（当前站点/已加载站数/`[site:]` 日志）正常；内存 0 页 1.60 GB → 两站 2.28 GB（≈0.34 GB/站）
+- 未做：4 站 RSS（估算 ≈2.9 GB）、崩溃重建复跑（无端口注入）；门禁 81 全绿
+
 ## 2026-11-27 ｜ 计划05 ｜ P5 文案与文档完成
 - 字典 148→130 键（全部被引用，V1 单站遗留键清干净）；单复数走 `countText/loadedText`（English「1 key · 1 cookie」「Loaded 1 site」）；快照行补大小、共用 `snapshotMetaText`
 - 文档：DETAIL 重写多站版、architecture 数据流/决策/风险重写、overview/product-brief/v1-spec（T1/T8/T10 标被取代、T12 保持）/CODING §4+§4.1/project.md/README（含回滚）/CHANGELOG 1.1.0 未发布段/locale meta 全部同步
