@@ -3,6 +3,13 @@
 > 格式：倒序，最新在最上；新条目插到本说明块紧下方。每条 ≤5 行：日期 ｜ 批次 ｜ 主题，加 2–3 条要点（完成/文件/设计变更/下一步）。
 > 会话结束协议追加，跨会话续接的唯一进度源。条数 >25 时，第 26 条及更早的整段剪切至 `process-archive.md` 顶部。
 
+## 2026-12-11 ｜ 计划06 ｜ Grok 尝试后放弃，回退 V1 发布 pin
+- 做法：worktree 装归档多站版（`archive/v2-multi-site`，81 条测试绿）实测；重启后加 `Grok / https://grok.com`
+- 结论：页面可打开，但登录回弹系统窗口要求「插入 U 盘验证身份」（硬件密钥），不可跳过、换账号也无法跳转 → 面板内登录不可行；不再做 Grok 专项
+- 回退：`remove_bundle` + 装回 `github:…#ed3a1df`，profile 依赖已还原、安装后 `client.js` 与 V1 发布版 SHA256 一致；worktree 已删
+- 文档：新增 `docs/plans/06-Grok尝试.md`，plans/README 标 ⏸ 放弃；`v1.0.0` 仍是最终形态
+- 分支：`archive/v2-multi-site` 按用户决定保留并推送远端作测试历史（2026-12-11）；主分支 docs 提交已推送
+
 ## 2026-11-27 ｜ 计划05 ｜ 多站尝试放弃，回退单站并改从 GitHub 安装
 - P6.5-A 判定千问登录票据在 HttpOnly cookie（删票据对照即回未登录），插件内无解；多站（P1–P5）与 1.1.0 放弃
 - 回退：本地 main → origin/main `a8a0d1a`；V2 的 14 个 commit 存本地分支 `archive/v2-multi-site`（未推）
